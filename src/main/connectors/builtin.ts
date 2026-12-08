@@ -1,4 +1,12 @@
 import type { ConnectorManifest } from '@shared/types'
+import {
+  fetchOpenFlowInbox,
+  fetchOpenFlowPreview,
+  parseOpenFlowDeepLink,
+  redeemOpenFlowPairing,
+  submitOpenFlowAction,
+  type OpenFlowDecision
+} from './openflow-client'
 
 /**
  * 连接器框架：每个连接器由一份 Manifest 描述（鉴权方式、设置项、动作），
@@ -171,9 +179,54 @@ const PAYFLOW = familyConnector({
   defaultEndpoint: 'http://localhost:8874/api/intake'
 })
 
+const OPENFLOW_APPROVAL: BuiltinConnector = {
+  manifest: {
+    id: 'openflow-approval',
+    name: 'OpenFlow 通知与发布确认',
+    description: '接入 OpenFlow Platform v3 connector-linkto：60 秒配对码绑定后，在 LinkTo 收取运营通知、查看 HMAC 签名预览并一键批准发布或退回草稿。',
+    icon: '🔔',
+    color: 'oklch(52% .17 258)',
+    auth: 'apiKey',
+    settingsFields: [
+      { key: 'siteUrl', label: 'OpenFlow 站点地址（如 https://nownexts.com）', required: true, type: 'text' },
+      { key: 'token', label: '客户端 PAT（ofc_*，可由 60 秒配对码兑换）', required: true, type: 'text' }
+    ],
+    actions: [
+      { id: 'inbox', name: '拉取待审批队列' },
+      { id: 'preview', name: '读取签名预览', params: [{ key: 'previewUrl', label: '预览链接', type: 'text' }] },
+      { id: 'approve_publish', name: '批准发布', params: [{ key: 'id', label: '通知 ID', type: 'text' }] },
+      { id: 'reject_draft', name: '退回草稿', params: [{ key: 'id', label: '通知 ID', type: 'text' }] },
+      { id: 'ack', name: '确认已读', params: [{ key: 'id', label: '通知 ID', type: 'text' }] }
+    ]
+  },
+  exec: async (actionId, params, config) => {
+    if (actionId === 'pair') {
+      const parsed = params.deepLink ? parseOpenFlowDeepLink(params.deepLink) : null
+      const siteUrl = parsed?.siteUrl || params.siteUrl || config.siteUrl || ''
+      const code = parsed?.code || params.code || ''
+      return redeemOpenFlowPairing(siteUrl, code, params.device || 'LinkTo Desktop')
+    }
+    if (actionId === 'preview') {
+      return fetchOpenFlowPreview(params.previewUrl || '')
+    }
+    if (!config.siteUrl || !config.token) throw new Error('未配置 OpenFlow 站点地址或客户端 PAT')
+    const cfg = { siteUrl: config.siteUrl, token: config.token }
+    if (actionId === 'inbox') {
+      const status = (params.status as 'pending' | 'approved' | 'rejected' | 'acked' | 'all') || 'pending'
+      return fetchOpenFlowInbox(cfg, status)
+    }
+    if (actionId === 'approve_publish' || actionId === 'reject_draft' || actionId === 'ack') {
+      if (!params.id) throw new Error('缺少通知 ID')
+      return submitOpenFlowAction(cfg, params.id, actionId as OpenFlowDecision)
+    }
+    throw new Error(`未知动作：${actionId}`)
+  }
+}
+
 export const BUILTIN_CONNECTORS: BuiltinConnector[] = [
   GENERIC_WEBHOOK,
   CLIPBOARD,
+  OPENFLOW_APPROVAL,
   OPENFLOW_CORE,
   INFLOW,
   LEARNFLOW,

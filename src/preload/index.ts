@@ -80,7 +80,9 @@ const METHOD_NAMES = [
   'devsyncStatus', 'devsyncConfigure', 'devsyncNow', 'devsyncCreatePairing', 'devsyncImportPairing', 'devsyncResolveDelete', 'devsyncUseCandidate', 'devsyncPushUiPrefs', 'devsyncUiPrefs',
   'backupxExport', 'backupxPick', 'backupxInspect', 'backupxRestore', 'backupxAutoGet', 'backupxAutoSet', 'backupxAutoRun',
   // 搜索索引 / 拼音
-  'searchIndexStatus', 'pinyinKeys'
+  'searchIndexStatus', 'pinyinKeys',
+  // OpenFlow Platform v3 连接器（connector-linkto）
+  'openflowStatus', 'openflowPair', 'openflowDisconnect', 'openflowInbox', 'openflowPreview', 'openflowAction'
 ] as const
 
 const api = {} as LinkToApi

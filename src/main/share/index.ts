@@ -1,5 +1,6 @@
 import { app, ipcMain } from 'electron'
 import type { LinkToApi } from '@shared/ipc'
+import { parseOpenFlowDeepLink } from '../connectors/openflow-client'
 import { ShareService, type ShareDeps } from './service'
 
 /**
@@ -8,7 +9,12 @@ import { ShareService, type ShareDeps } from './service'
  */
 
 let current: ShareService | null = null
+let openFlowConnectHandler: ((siteUrl: string, code: string) => Promise<void> | void) | null = null
 const pendingLinks: string[] = []
+
+export function setOpenFlowConnectHandler(fn: (siteUrl: string, code: string) => Promise<void> | void): void {
+  openFlowConnectHandler = fn
+}
 
 export function shareService(): ShareService | null {
   return current
@@ -16,9 +22,20 @@ export function shareService(): ShareService | null {
 
 type Handler<K extends keyof LinkToApi> = (...args: Parameters<LinkToApi[K]>) => Awaited<ReturnType<LinkToApi[K]>> | ReturnType<LinkToApi[K]>
 
-/** linkto:// 链接：服务就绪前先排队 */
+/** linkto:// 链接：服务就绪前先排队；linkto://connect?... 交由 OpenFlow 连接器配对 */
 export function handleAppLink(url: string): void {
   if (!/^linkto:/i.test(url)) return
+  const ofPair = parseOpenFlowDeepLink(url)
+  if (ofPair) {
+    if (!openFlowConnectHandler) {
+      pendingLinks.push(url)
+      return
+    }
+    void Promise.resolve(openFlowConnectHandler(ofPair.siteUrl, ofPair.code)).catch(err =>
+      console.warn('[openflow] deep-link pair failed:', err)
+    )
+    return
+  }
   if (!current) {
     pendingLinks.push(url)
     return

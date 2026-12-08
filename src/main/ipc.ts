@@ -41,6 +41,16 @@ import type { MailSender } from './mail/sender'
 import type { AIService } from './ai/service'
 import { BUILTIN_CONNECTORS } from './connectors/builtin'
 import { installUserConnector, listUserConnectorFiles, loadUserConnectors, removeUserConnector, USER_CONNECTOR_TEMPLATE } from './connectors/user-loader'
+import {
+  fetchOpenFlowInbox,
+  fetchOpenFlowPreview,
+  OpenFlowLinkStore,
+  parseOpenFlowDeepLink,
+  redeemOpenFlowPairing,
+  submitOpenFlowAction,
+  type OpenFlowDecision
+} from './connectors/openflow-client'
+import { setOpenFlowConnectHandler } from './share'
 import { driveTest, listDrives, removeDrive, saveDrive, syncEmlMirror, uploadAttachment, uploadEml } from './cloud-drive'
 import { detectProtonDriveFolders, PROTON_DRIVE_DOWNLOAD_URL } from './cloud-drive/proton'
 import { detectTerminalApps, defaultTerminalId, openTerminalAt } from './terminal'
@@ -1938,8 +1948,72 @@ export function registerIpc(ctx: AppContext) {
     updateInstall: () => installUpdate(),
     quit: () => app.quit(),
 
-    connectivity: () => ({ online: net.isOnline(), pendingOps: store.listPendingOps().length })
+    connectivity: () => ({ online: net.isOnline(), pendingOps: store.listPendingOps().length }),
+
+    // ================= OpenFlow Platform v3 连接器（connector-linkto）=================
+
+    openflowStatus: () => new OpenFlowLinkStore(ctx.appStore.dataDir).status(),
+
+    openflowPair: async ([input]: [{ deepLink?: string; siteUrl?: string; code?: string; device?: string }]) => {
+      try {
+        const parsed = input?.deepLink ? parseOpenFlowDeepLink(input.deepLink) : null
+        const siteUrl = parsed?.siteUrl || input?.siteUrl || ''
+        const code = parsed?.code || input?.code || ''
+        const linkStore = new OpenFlowLinkStore(ctx.appStore.dataDir)
+        const cfg = await redeemOpenFlowPairing(siteUrl, code, input?.device || 'LinkTo Desktop')
+        linkStore.save(cfg)
+        const st = linkStore.status()
+        ctx.event(null as never, { type: 'connectors-changed' })
+        return { ok: true, status: st }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    openflowDisconnect: () => {
+      new OpenFlowLinkStore(ctx.appStore.dataDir).clear()
+      ctx.event(null as never, { type: 'connectors-changed' })
+      return { ok: true }
+    },
+
+    openflowInbox: async ([status]: ['pending' | 'approved' | 'rejected' | 'acked' | 'all' | undefined]) => {
+      const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
+      if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
+      try {
+        const res = await fetchOpenFlowInbox(cfg, status || 'pending')
+        return { ok: true, items: res.items, total: res.total }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    openflowPreview: async ([previewUrl]: [string]) => {
+      try {
+        const detail = await fetchOpenFlowPreview(previewUrl)
+        return { ok: true, detail }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    openflowAction: async ([id, decision]: [string, OpenFlowDecision]) => {
+      const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
+      if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
+      try {
+        const result = await submitOpenFlowAction(cfg, id, decision)
+        return { ok: true, result }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    }
   }
+
+  setOpenFlowConnectHandler(async (siteUrl, code) => {
+    const linkStore = new OpenFlowLinkStore(ctx.appStore.dataDir)
+    const cfg = await redeemOpenFlowPairing(siteUrl, code, 'LinkTo Desktop')
+    linkStore.save(cfg)
+    ctx.event(null as never, { type: 'connectors-changed' })
+  })
 
   for (const [method, handler] of Object.entries(handlers)) {
     ipcMain.handle(`api:${method}`, async (event, ...args) => {

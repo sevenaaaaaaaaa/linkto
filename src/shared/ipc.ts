@@ -898,6 +898,13 @@ export interface LinkToApi {
   backupxAutoGet(): Promise<import('./devsync').BackupxAutoSettings>
   backupxAutoSet(input: Partial<import('./devsync').BackupxAutoSettings> & { passphrase?: string; pickDir?: boolean }): Promise<{ ok: boolean; error?: string; settings: import('./devsync').BackupxAutoSettings }>
   backupxAutoRun(): Promise<{ ok: boolean; error?: string; path?: string; removed?: number }>
+  // OpenFlow Platform v3 连接器（connector-linkto：通知 / 预览 / 发布确认）
+  openflowStatus(): Promise<{ linked: boolean; siteUrl?: string; tokenId?: string; scopes?: string[]; actor?: Record<string, unknown>; device?: string; pairedAt?: string }>
+  openflowPair(input: { deepLink?: string; siteUrl?: string; code?: string; device?: string }): Promise<{ ok: boolean; error?: string; status?: { linked: boolean; siteUrl?: string; tokenId?: string; scopes?: string[]; device?: string; pairedAt?: string } }>
+  openflowDisconnect(): Promise<{ ok: boolean }>
+  openflowInbox(status?: 'pending' | 'approved' | 'rejected' | 'acked' | 'all'): Promise<{ ok: boolean; error?: string; items?: unknown[]; total?: number }>
+  openflowPreview(previewUrl: string): Promise<{ ok: boolean; error?: string; detail?: unknown }>
+  openflowAction(id: string, decision: 'approve_publish' | 'reject_draft' | 'ack'): Promise<{ ok: boolean; error?: string; result?: { id: string; status: string; published_article: boolean } }>
 }
 
 /** 中文搜索索引状态 */
