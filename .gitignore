@@ -33,6 +33,7 @@ id_ecdsa*
 .env
 .env.local
 .env.*.local
+packaging/oauth.env
 secrets/
 secrets.json
 secrets.yaml

@@ -82,7 +82,9 @@ const METHOD_NAMES = [
   // 搜索索引 / 拼音
   'searchIndexStatus', 'pinyinKeys',
   // OpenFlow Platform v3 连接器（connector-linkto）
-  'openflowStatus', 'openflowPair', 'openflowDisconnect', 'openflowInbox', 'openflowPreview', 'openflowAction'
+  'openflowStatus', 'openflowPair', 'openflowDisconnect', 'openflowInbox', 'openflowPreview', 'openflowAction',
+  // 网络与 TLS 安全
+  'tlsListTrustedCas', 'tlsAddTrustedCa', 'tlsRemoveTrustedCa', 'tlsPickCaFile', 'tlsInspectPeer'
 ] as const
 
 const api = {} as LinkToApi

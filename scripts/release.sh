@@ -118,9 +118,12 @@ fi
 # ---------- 4. Build ----------
 dmg="dist/${APP_NAME}-${VERSION}-arm64.dmg"
 # macOS signing identity: stable local identity when set up (scripts/setup-signing.sh), else ad-hoc
+# Built-in OAuth credentials (packaging/oauth.env, gitignored) must be exported before npm run dist
+# shellcheck source=lib/oauth-env.sh
+source "${REPO_ROOT}/scripts/lib/oauth-env.sh"
 # shellcheck source=lib/mac-signing.sh
 source "$(cd "$(dirname "$0")" && pwd)/lib/mac-signing.sh"
-log "building: npm run dist (${MAC_SIGN_DESC})…"
+log "building: npm run dist (${MAC_SIGN_DESC}; ${OAUTH_ENV_DESC})…"
 npm run dist -- ${MAC_SIGN_ARGS[@]+"${MAC_SIGN_ARGS[@]}"} || die "build failed (commit/tag stay local; fix and re-run to resume)"
 [ -f "$dmg" ] || die "expected DMG not found: $dmg"
 mnt="$(mktemp -d /tmp/linkto-dmg-check.XXXXXX)"

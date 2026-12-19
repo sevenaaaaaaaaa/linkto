@@ -347,8 +347,29 @@ export function startUpdateDownload(): Promise<{ ok: boolean; error?: string }> 
 export async function installUpdate(): Promise<{ ok: boolean; error?: string }> {
   if (installing) return { ok: false, error: '正在安装' }
   if (downloadState.phase !== 'ready' || !downloadState.file) return { ok: false, error: '还没有下载完成的更新' }
-  if (process.platform !== 'darwin') return { ok: false, error: '自动安装目前只支持 macOS；请打开发布页手动安装' }
   if (!app.isPackaged) return { ok: false, error: '开发环境不支持自动安装' }
+  if (process.platform === 'win32') {
+    try {
+      const updatesRoot = resolve(app.getPath('userData'), 'updates')
+      const installerPath = resolve(downloadState.file)
+      if (!installerPath.startsWith(updatesRoot) || !/\.exe$/i.test(installerPath)) {
+        return { ok: false, error: '安装包路径无效，请重新下载' }
+      }
+      const expected = readyHash ?? (await sha256File(installerPath))
+      const actual = await sha256File(installerPath)
+      if (actual !== expected) return { ok: false, error: '安装包校验失败，请重新下载' }
+      const child = spawn(installerPath, [], { detached: true, stdio: 'ignore' })
+      child.unref()
+      installing = true
+      downloadState = { ...downloadState, phase: 'installing' }
+      setTimeout(() => app.quit(), 400)
+      setTimeout(() => app.exit(0), 10_000)
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  }
+  if (process.platform !== 'darwin') return { ok: false, error: '自动安装目前支持 macOS 与 Windows；Linux 请打开发布页手动替换 AppImage' }
   try {
     const appPath = resolve(app.getPath('exe'), '../../..')
     if (!appPath.endsWith('.app')) return { ok: false, error: '无法定位当前应用包' }

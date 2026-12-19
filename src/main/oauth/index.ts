@@ -21,8 +21,9 @@ const GOOGLE_SCOPE = 'https://mail.google.com/ openid email'
 
 const MS_DEVICE_URL = 'https://login.microsoftonline.com/common/oauth2/v2.0/devicecode'
 const MS_TOKEN_URL = 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
-/** openid/profile/email 让 v2 端点返回 id_token，才能拿到邮箱地址（preferred_username） */
-const MS_SCOPE = 'openid profile email offline_access https://outlook.office365.com/IMAP.AccessAsUser.All https://outlook.office365.com/SMTP.Send'
+/** openid/profile/email 让 v2 端点返回 id_token，才能拿到邮箱地址（preferred_username）；
+ *  微软 OAuth v2 协议要求 IMAP/SMTP scope 的资源 URI 为 outlook.office.com（outlook.office365.com 是服务器主机名，用作 scope 会报 AADSTS70011） */
+const MS_SCOPE = 'openid profile email offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send'
 
 /** 待办 / 日历同步的额外 scope（增量授权，与邮件 token 分开存放） */
 export const GOOGLE_TASKS_SCOPE = 'https://www.googleapis.com/auth/tasks'

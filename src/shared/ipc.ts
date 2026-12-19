@@ -905,6 +905,12 @@ export interface LinkToApi {
   openflowInbox(status?: 'pending' | 'approved' | 'rejected' | 'acked' | 'all'): Promise<{ ok: boolean; error?: string; items?: unknown[]; total?: number }>
   openflowPreview(previewUrl: string): Promise<{ ok: boolean; error?: string; detail?: unknown }>
   openflowAction(id: string, decision: 'approve_publish' | 'reject_draft' | 'ack'): Promise<{ ok: boolean; error?: string; result?: { id: string; status: string; published_article: boolean } }>
+  // 网络与 TLS 安全（自定义受信任 CA 白名单与服务器证书探测）
+  tlsListTrustedCas(): Promise<import('./tls').DesktopTrustedCa[]>
+  tlsAddTrustedCa(input: { pem: string; label?: string; subject?: string; issuer?: string; isCa?: boolean; hosts?: string[] }): Promise<{ ok: boolean; entry?: import('./tls').DesktopTrustedCa; entries?: import('./tls').DesktopTrustedCa[]; error?: string }>
+  tlsRemoveTrustedCa(id: string): Promise<import('./tls').DesktopTrustedCa[]>
+  tlsPickCaFile(): Promise<{ ok: boolean; name?: string; pem?: string; error?: string }>
+  tlsInspectPeer(input: { host: string; port: number; secure: boolean; protocol?: 'imap' | 'smtp' }): Promise<import('./tls').DesktopTlsInspectResult>
 }
 
 /** 中文搜索索引状态 */

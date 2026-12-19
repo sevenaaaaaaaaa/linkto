@@ -5,9 +5,10 @@ import { TuneSection } from './AppearanceTune'
 import {
   activePresetId, setPreset, getThemePref, setThemePref, onThemeChange, type ThemePref
 } from '../../lib/theme'
-import type { GeneralSettings } from '@shared/types'
+import type { AccountConfig, GeneralSettings } from '@shared/types'
 import type { TerminalAppInfo } from '@shared/terminal'
 import type { UpdateCheckResult, UpdateDownloadStatus } from '@shared/updates'
+import type { DesktopTlsInspectResult, DesktopTrustedCa } from '@shared/tls'
 
 export function SectionTitle(props: { children: React.ReactNode }) {
   return <h2 className="text-xs font-semibold mb-1 mt-7 first:mt-1" style={{ color: 'var(--faint)', letterSpacing: '0.04em' }}>{props.children}</h2>
@@ -106,8 +107,11 @@ export function GeneralTab() {
         />
       </SettingRow>
 
+      <SectionTitle>网络与 TLS 安全</SectionTitle>
+      <TlsSecurityPanel />
+
       <SectionTitle>应用</SectionTitle>
-      <SettingRow label="开机自启" desc="登录 macOS 时在后台启动 LinkTo（不抢占前台）">
+      <SettingRow label="开机自启" desc="登录系统时在后台启动 LinkTo（不抢占前台）">
         <Toggle checked={s.launchAtLogin} onChange={v => update({ launchAtLogin: v })} />
       </SettingRow>
       <SettingRow label="Dock 未读角标">
@@ -368,7 +372,7 @@ function UpdatePanel() {
               {status.phase === 'ready' && (
                 <div className="flex items-center gap-2">
                   <div className="text-2xs flex-1" style={{ color: 'var(--ok-ink)' }}>
-                    {status.version} 已下载 · 退出应用也会自动安装
+                    {status.version} 已下载并校验 SHA-256 · 点击立即安装
                   </div>
                   <button
                     onClick={() => void install()}
@@ -418,6 +422,281 @@ function UpdatePanel() {
           当前 {result.currentVersion}{result.latestVersion ? ` · GitHub 最新 ${result.latestVersion}` : ''}
         </div>
       )}
+    </div>
+  )
+}
+
+function formatFp(sha256: string): string {
+  const clean = sha256.replace(/[^0-9a-f]/gi, '').toUpperCase()
+  return clean.match(/.{1,2}/g)?.join(':') ?? clean
+}
+
+function TlsSecurityPanel() {
+  const [cas, setCas] = useState<DesktopTrustedCa[]>([])
+  const [accounts, setAccounts] = useState<AccountConfig[]>([])
+  const [importOpen, setImportOpen] = useState(false)
+  const [label, setLabel] = useState('')
+  const [pem, setPem] = useState('')
+  const [err, setErr] = useState('')
+  const [note, setNote] = useState('')
+  const [probeHost, setProbeHost] = useState('')
+  const [probePort, setProbePort] = useState('993')
+  const [probeSecure, setProbeSecure] = useState(true)
+  const [probing, setProbing] = useState(false)
+  const [probeResult, setProbeResult] = useState<DesktopTlsInspectResult | null>(null)
+
+  const reload = () => {
+    void api.tlsListTrustedCas().then(setCas).catch(() => setCas([]))
+  }
+
+  useEffect(() => {
+    reload()
+    void api.listAccounts().then(list => {
+      setAccounts(list)
+      if (list[0]) {
+        setProbeHost(list[0].imap.host)
+        setProbePort(String(list[0].imap.port))
+        setProbeSecure(list[0].imap.secure)
+      }
+    }).catch(() => {})
+  }, [])
+
+  const pickFile = async () => {
+    setErr('')
+    const res = await api.tlsPickCaFile()
+    if (!res.ok) {
+      if (res.error) setErr(res.error)
+      return
+    }
+    if (res.pem) setPem(res.pem)
+    if (res.name && !label.trim()) setLabel(res.name.replace(/\.(pem|crt|cer|txt)$/i, ''))
+  }
+
+  const savePem = async () => {
+    setErr('')
+    setNote('')
+    if (!pem.trim()) { setErr('请粘贴或选择 PEM 证书'); return }
+    const res = await api.tlsAddTrustedCa({ pem, label: label.trim() || undefined })
+    if (!res.ok) { setErr(res.error ?? '保存失败'); return }
+    setCas(res.entries ?? [])
+    setImportOpen(false)
+    setLabel('')
+    setPem('')
+    setNote('已加入受信任 CA 白名单，并已刷新邮件连接')
+  }
+
+  const removeCa = async (id: string) => {
+    setNote('')
+    const next = await api.tlsRemoveTrustedCa(id)
+    setCas(next)
+    setNote('已移除受信任 CA，现有连接已重置')
+  }
+
+  const runProbe = async () => {
+    if (!probeHost.trim()) return
+    setProbing(true)
+    setErr('')
+    setNote('')
+    try {
+      const res = await api.tlsInspectPeer({
+        host: probeHost.trim(),
+        port: Number.parseInt(probePort, 10) || 993,
+        secure: probeSecure,
+        protocol: Number.parseInt(probePort, 10) === 465 || Number.parseInt(probePort, 10) === 587 ? 'smtp' : 'imap'
+      })
+      setProbeResult(res)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setProbing(false)
+    }
+  }
+
+  const trustProbedCert = async () => {
+    if (!probeResult?.chain.length) return
+    const target = [...probeResult.chain].reverse().find(c => c.isCa) ?? probeResult.chain[0]
+    const res = await api.tlsAddTrustedCa({
+      pem: target.pem,
+      label: target.issuer || target.subject || probeHost.trim(),
+      subject: target.subject,
+      issuer: target.issuer,
+      isCa: target.isCa,
+      ...(target.isCa ? {} : { hosts: [probeHost.trim().toLowerCase()] })
+    })
+    if (!res.ok) { setErr(res.error ?? '添加失败'); return }
+    setCas(res.entries ?? [])
+    setNote(`已信任「${res.entry?.label ?? target.issuer}」，后续连接将精确校验并放行`)
+    void runProbe()
+  }
+
+  const probedCandidate = probeResult?.chain.length
+    ? ([...probeResult.chain].reverse().find(c => c.isCa) ?? probeResult.chain[0])
+    : null
+
+  return (
+    <div className="rounded-[var(--r-md)] border p-3.5 space-y-3" style={{ background: 'var(--surface-strong)', borderColor: 'var(--border)' }}>
+      <div className="flex items-start gap-3">
+        <div className="flex-1 min-w-0">
+          <div className="text-sm font-medium" style={{ color: 'var(--fg)' }}>严格 TLS 证书校验与自定义 CA 白名单</div>
+          <div className="text-xs mt-0.5 leading-relaxed" style={{ color: 'var(--faint)' }}>
+            默认对远程 IMAP / SMTP 强制校验系统根证书（本机 Bridge 除外），代理节点抖动不会误判。若主动开启 Surge / Clash MITM 或使用自建邮局，可在此导入你自己的根 CA 或探测证书指纹后精确放行。
+          </div>
+        </div>
+        <button
+          onClick={() => { setImportOpen(v => !v); setErr(''); setNote('') }}
+          className="no-drag h-8 shrink-0 rounded-[var(--r-sm)] px-3 text-xs font-medium"
+          style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+        >
+          {importOpen ? '收起' : '导入 CA'}
+        </button>
+      </div>
+
+      {cas.length > 0 ? (
+        <div className="space-y-2">
+          {cas.map(c => (
+            <div key={c.id} className="rounded-[var(--r-sm)] border px-3 py-2 text-xs" style={{ borderColor: 'var(--border-soft)', background: 'var(--bg-soft)' }}>
+              <div className="flex items-center gap-2">
+                <span className="font-medium truncate" style={{ color: 'var(--fg)' }}>{c.label}</span>
+                <span className="px-1.5 py-0.5 rounded text-2xs shrink-0" style={{ background: 'var(--accent-soft)', color: 'var(--accent-strong)' }}>
+                  {c.isCa ? 'CA' : '单主机'}
+                </span>
+                <span className="flex-1" />
+                <button onClick={() => void removeCa(c.id)} className="no-drag text-xs hover:underline" style={{ color: 'var(--danger-ink)' }}>
+                  移除
+                </button>
+              </div>
+              {c.issuer && c.issuer !== c.label && (
+                <div className="mt-0.5 text-2xs truncate" style={{ color: 'var(--faint)' }}>颁发者：{c.issuer}</div>
+              )}
+              {!c.isCa && c.hosts?.length ? (
+                <div className="mt-0.5 text-2xs truncate" style={{ color: 'var(--faint)' }}>适用主机：{c.hosts.join(', ')}</div>
+              ) : null}
+              <div className="mt-1 font-mono text-2xs break-all select-text" style={{ color: 'var(--muted)' }}>
+                SHA-256: {formatFp(c.sha256)}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="text-xs" style={{ color: 'var(--faint)' }}>
+          尚未添加自定义 CA（当前仅信任系统与内置根证书）。
+        </div>
+      )}
+
+      {importOpen && (
+        <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border-soft)' }}>
+          <div className="flex items-center gap-2">
+            <button onClick={() => void pickFile()} className="no-drag h-7 rounded-[var(--r-xs)] border px-2.5 text-xs" style={{ borderColor: 'var(--border)', color: 'var(--fg)' }}>
+              从文件选择 .pem / .crt
+            </button>
+          </div>
+          <input
+            value={label}
+            onChange={e => setLabel(e.target.value)}
+            placeholder="备注名（例如：Surge Generated CA / Clash CA）"
+            className="no-drag w-full rounded-[var(--r-xs)] border px-2.5 py-1.5 text-xs outline-none"
+            style={{ borderColor: 'var(--border)', background: 'var(--bg-soft)', color: 'var(--fg)' }}
+          />
+          <textarea
+            value={pem}
+            onChange={e => setPem(e.target.value)}
+            rows={4}
+            placeholder={'-----BEGIN CERTIFICATE-----\n粘贴导出的根 CA PEM 内容…\n-----END CERTIFICATE-----'}
+            className="no-drag w-full rounded-[var(--r-xs)] border px-2.5 py-1.5 text-xs font-mono outline-none"
+            style={{ borderColor: 'var(--border)', background: 'var(--bg-soft)', color: 'var(--fg)' }}
+          />
+          <div className="flex items-center gap-2">
+            <button onClick={() => void savePem()} className="no-drag h-7 rounded-[var(--r-xs)] px-3 text-xs font-medium" style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>
+              保存受信任 CA
+            </button>
+            <button onClick={() => { setImportOpen(false); setErr('') }} className="no-drag h-7 rounded-[var(--r-xs)] px-2.5 text-xs" style={{ color: 'var(--muted)' }}>
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border-soft)' }}>
+        <div className="text-xs font-medium" style={{ color: 'var(--fg)' }}>探测邮件服务器证书（核对 Surge / Clash 指纹）</div>
+        <div className="flex flex-wrap items-center gap-2">
+          {accounts.length > 0 && (
+            <select
+              value={accounts.find(a => a.imap.host === probeHost && String(a.imap.port) === probePort)?.id ?? ''}
+              onChange={e => {
+                const a = accounts.find(x => x.id === e.target.value)
+                if (a) { setProbeHost(a.imap.host); setProbePort(String(a.imap.port)); setProbeSecure(a.imap.secure) }
+              }}
+              className="no-drag h-7 rounded-[var(--r-xs)] border px-2 text-xs outline-none"
+              style={{ borderColor: 'var(--border)', background: 'var(--bg-soft)', color: 'var(--fg)' }}
+            >
+              <option value="">选择已有账户…</option>
+              {accounts.map(a => <option key={a.id} value={a.id}>{a.email} ({a.imap.host})</option>)}
+            </select>
+          )}
+          <input
+            value={probeHost}
+            onChange={e => setProbeHost(e.target.value)}
+            placeholder="imap.example.com"
+            className="no-drag h-7 flex-1 min-w-[140px] rounded-[var(--r-xs)] border px-2 text-xs outline-none"
+            style={{ borderColor: 'var(--border)', background: 'var(--bg-soft)', color: 'var(--fg)' }}
+          />
+          <input
+            value={probePort}
+            onChange={e => setProbePort(e.target.value)}
+            placeholder="993"
+            className="no-drag h-7 w-16 rounded-[var(--r-xs)] border px-2 text-xs outline-none"
+            style={{ borderColor: 'var(--border)', background: 'var(--bg-soft)', color: 'var(--fg)' }}
+          />
+          <button
+            onClick={() => void runProbe()}
+            disabled={probing || !probeHost.trim()}
+            className="no-drag h-7 rounded-[var(--r-xs)] border px-2.5 text-xs disabled:opacity-40"
+            style={{ borderColor: 'var(--border)', color: 'var(--fg)' }}
+          >
+            {probing ? '探测中…' : '探测证书'}
+          </button>
+        </div>
+
+        {probeResult && (
+          <div className="rounded-[var(--r-xs)] border px-2.5 py-2 text-xs space-y-1" style={{ borderColor: 'var(--border-soft)', background: 'var(--bg-soft)' }}>
+            {probeResult.error ? (
+              <div style={{ color: 'var(--danger-ink)' }}>探测失败：{probeResult.error}</div>
+            ) : (
+              <>
+                <div style={{ color: probeResult.systemTrusted || probeResult.trustedByCustomCa ? 'var(--ok-ink)' : 'var(--danger-ink)' }}>
+                  {probeResult.systemTrusted
+                    ? '✓ 系统根证书校验通过（未发现中间人劫持）'
+                    : probeResult.trustedByCustomCa
+                      ? '✓ 已命中你授权的自定义 CA 白名单'
+                      : '⚠ 证书未通过系统校验（可能是 Surge / Clash MITM 或中间人）'}
+                </div>
+                {probedCandidate && (
+                  <>
+                    <div className="text-2xs" style={{ color: 'var(--faint)' }}>
+                      颁发者：{probedCandidate.issuer || '未知'} · {probedCandidate.isCa ? 'CA 证书' : `单主机（${probeHost}）`}
+                    </div>
+                    <div className="font-mono text-2xs break-all select-text" style={{ color: 'var(--muted)' }}>
+                      SHA-256: {formatFp(probedCandidate.sha256)}
+                    </div>
+                    {!probeResult.systemTrusted && !probeResult.trustedByCustomCa && (
+                      <button
+                        onClick={() => void trustProbedCert()}
+                        className="no-drag mt-1 h-7 rounded-[var(--r-xs)] px-2.5 text-xs font-medium"
+                        style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+                      >
+                        核对无误，信任此{probedCandidate.isCa ? ' CA' : '证书'}
+                      </button>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      {err && <div className="text-xs" style={{ color: 'var(--danger-ink)' }}>{err}</div>}
+      {note && <div className="text-xs" style={{ color: 'var(--ok-ink)' }}>{note}</div>}
     </div>
   )
 }

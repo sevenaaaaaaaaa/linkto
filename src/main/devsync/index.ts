@@ -24,6 +24,7 @@ import {
 import type { MailStore } from '../db'
 import type { AppStore } from '../store'
 import type { SyncEngine } from '../mail/sync-engine'
+import { buildMailTlsOptions } from '../mail/tls'
 import { friendlyError } from '../mail/sync-engine'
 import type { MailSender } from '../mail/sender'
 import type { OAuthService } from '../oauth'
@@ -442,7 +443,7 @@ export class DevSyncService {
       this.deps.oauth.saveTokens(a.id, cand.tokens)
     } else {
       if (!cand.secret) return { ok: false, error: '候选凭据为空' }
-      const r = await testImap(a, { pass: cand.secret })
+      const r = await testImap(this.deps.appStore, a, { pass: cand.secret })
       if (!r.ok) return { ok: false, error: `另一台设备的密码在这台电脑上不能用：${r.error}。请打开本机的 Bridge 复制它显示的密码，在账户页填写。` }
       this.deps.appStore.saveSecret(`acct:${a.id}`, cand.secret)
     }
@@ -812,11 +813,11 @@ export class DevSyncService {
             : '需要重新授权：令牌可能已在另一台设备刷新或被撤销。重新授权后新令牌会自动同步回其他设备'
         }
       }
-      const r = await testImap(a, { accessToken: token })
+      const r = await testImap(this.deps.appStore, a, { accessToken: token })
       if (r.ok) return { ok: true }
       return { ok: false, kind: r.auth ? 'oauth' : 'network', text: r.auth ? '需要重新授权：同步来的令牌已失效' : `暂时连不上：${r.error}` }
     }
-    const r = await testImap(a, { pass: this.deps.appStore.loadSecret(`acct:${a.id}`) })
+    const r = await testImap(this.deps.appStore, a, { pass: this.deps.appStore.loadSecret(`acct:${a.id}`) })
     if (r.ok) return { ok: true }
     return r.auth
       ? { ok: false, kind: 'auth', text: '登录失败：密码可能已在另一台设备修改，或同步 / 恢复来的密码已失效——请在账户页重新输入' }
@@ -968,7 +969,7 @@ export class DevSyncService {
 }
 
 /** 短连接测试 IMAP 登录（不打印凭据） */
-async function testImap(a: AccountConfig, auth: { pass?: string; accessToken?: string }): Promise<{ ok: true } | { ok: false; auth: boolean; error: string }> {
+async function testImap(appStore: AppStore, a: AccountConfig, auth: { pass?: string; accessToken?: string }): Promise<{ ok: true } | { ok: false; auth: boolean; error: string }> {
   const { ImapFlow } = await import('imapflow')
   const client = new ImapFlow({
     host: a.imap.host,
@@ -976,7 +977,7 @@ async function testImap(a: AccountConfig, auth: { pass?: string; accessToken?: s
     secure: a.imap.secure,
     auth: auth.accessToken ? { user: a.user || a.email, accessToken: auth.accessToken } : { user: a.user || a.email, pass: auth.pass ?? '' },
     logger: false,
-    tls: { rejectUnauthorized: false },
+    tls: buildMailTlsOptions(appStore, a.imap.host),
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
     clientInfo: { name: 'LinkTo', vendor: 'LinkTo', version: app.getVersion() }

@@ -167,7 +167,10 @@ find dist -maxdepth 1 -name "*-nightly.*" -exec rm -rf {} + 2>/dev/null || true
 
 dmg="dist/${APP_NAME}-${version}-arm64.dmg"
 build_start=$(date +%s)
-log "building: electron-vite build + electron-builder -mwl (mac dmg + win nsis + linux AppImage)…"
+# Built-in OAuth credentials (packaging/oauth.env, gitignored) must be exported before electron-vite build
+# shellcheck source=lib/oauth-env.sh
+source "${REPO_ROOT}/scripts/lib/oauth-env.sh"
+log "building: electron-vite build + electron-builder -mwl (mac dmg + win nsis + linux AppImage)… (${OAUTH_ENV_DESC})"
 ./node_modules/.bin/electron-vite build || die "electron-vite build failed"
 # macOS signing identity: stable local identity when set up (scripts/setup-signing.sh), else ad-hoc
 # shellcheck source=lib/mac-signing.sh

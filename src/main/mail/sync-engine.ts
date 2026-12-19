@@ -1,4 +1,6 @@
 import { ImapFlow, ListResponse } from 'imapflow'
+import { classifyTlsError } from '@shared/errors'
+import { buildMailTlsOptions } from './tls'
 import { app } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { writeFileSync, existsSync, readFileSync } from 'node:fs'
@@ -352,7 +354,7 @@ export class AccountWorker {
       secure: this.imap.secure,
       auth,
       logger: false,
-      tls: { rejectUnauthorized: false },
+      tls: buildMailTlsOptions(this.appStore, this.imap.host),
       connectionTimeout: 20_000,
       greetingTimeout: 20_000,
       // 每分钟重发 IDLE 保活；死连接至多 90 秒即交给重连，不再静默卡住十分钟。
@@ -1333,8 +1335,11 @@ export function friendlyError(err: unknown): string {
   if (/timeout|ETIMEDOUT/i.test(msg)) return '连接超时，请检查网络或服务器地址'
   if (/ENOTFOUND|EAI_AGAIN/i.test(msg)) return '无法解析服务器地址'
   if (/ECONNREFUSED/i.test(msg)) return '连接被拒绝，请检查端口与加密方式'
-  if (/WRONG_VERSION_NUMBER|WRONG_VERSION|tls|ssl|certificate|handshake/i.test(msg))
-    return 'TLS 加密握手失败：服务器端口可能不是 SSL/TLS——请在服务器设置里把加密方式改为 STARTTLS 或无加密'
+  const tlsKind = classifyTlsError(msg)
+  if (tlsKind === 'cert')
+    return 'TLS 证书校验失败（已阻止发送凭据）：如开启了 Surge / Clash MITM 或自签邮局，请排除邮件端口或在「设置 → 通用 → 网络与 TLS 安全」导入受信任 CA'
+  if (tlsKind === 'handshake')
+    return 'TLS 握手中断（可能是代理节点波动或端口加密方式不匹配）：请检查代理节点或服务器加密设置'
   // 网络层中断（断网 / 切换 Wi-Fi / 代理掉线）：与服务器配置无关，联网后自动重连
   if (/ENETUNREACH|EHOSTUNREACH|ECONNRESET|EPIPE|socket hang up|Connection not available|Connection closed|Unexpected close|network/i.test(msg))
     return '网络连接中断：联网后会自动重连'

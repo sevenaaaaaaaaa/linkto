@@ -57,6 +57,52 @@ export function classifyAIError(message: string): AIErrorKind {
 // ---------- 账户（IMAP / SMTP）错误 ----------
 
 export type AccountErrorKind = 'auth' | 'network' | 'server' | 'tls' | 'unknown'
+export type TlsErrorKind = 'cert' | 'handshake' | 'none'
+
+const CERT_ERROR_RE = new RegExp(
+  [
+    '(?:^|[^a-z])cert(?:ificate)?(?:[^a-z]|$)',
+    'DEPTH_ZERO_SELF_SIGNED_CERT',
+    'SELF_SIGNED_CERT_IN_CHAIN',
+    'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+    'UNABLE_TO_GET_ISSUER_CERT',
+    'ERR_TLS_CERT_ALTNAME_INVALID',
+    'self[\\s_-]?signed',
+    'unknown[\\s_-]?ca',
+    'untrusted[\\s_-]?(?:root|ca|issuer)',
+    'trust\\s+anchor',
+    'host\\s*name\\b.*\\b(?:mismatch|not\\s+verified|does\\s+not\\s+match)',
+    'altname',
+    '证书(?:校验|验证)?(?:失败|无效|不可信|过期|不匹配|异常|错误|被吊销|自签)'
+  ].join('|'),
+  'i'
+)
+
+const HANDSHAKE_ERROR_RE = new RegExp(
+  [
+    '(?:^|[^a-z])(?:ssl|tls)(?:[^a-z]|$)',
+    'handshake',
+    'wrong[\\s_-]?version',
+    'protocol\\s+version',
+    'bad\\s+record\\s+mac',
+    'decryption\\s+failed',
+    'unexpected\\s+eof'
+  ].join('|'),
+  'i'
+)
+
+/**
+ * 精细区分 TLS 错误类型：
+ *  - 'cert'：真正的证书校验失败（自签/未知 CA/域名不匹配/过期，可能是 Surge/Clash MITM 或中间人劫持）
+ *  - 'handshake'：传输层 TLS/SSL 握手中断（代理节点波动、端口加密方式不匹配、网络重置）
+ *  - 'none'：非 TLS 错误
+ */
+export function classifyTlsError(message: string): TlsErrorKind {
+  if (!message) return 'none'
+  if (CERT_ERROR_RE.test(message)) return 'cert'
+  if (HANDSHAKE_ERROR_RE.test(message)) return 'handshake'
+  return 'none'
+}
 
 /**
  * 账户状态文本 → 错误类别。输入既可能是 friendlyError 的中文结果，也可能是原始英文（兜底分支 slice 出来的）。
@@ -65,7 +111,7 @@ export type AccountErrorKind = 'auth' | 'network' | 'server' | 'tls' | 'unknown'
 export function classifyAccountError(text: string): AccountErrorKind {
   const t = text || ''
   if (/授权|登录失败|登录凭证|补密码|重新输入密码|AUTHENTICATIONFAILED|AUTHENTICATE|auth|credentials|invalid (user|login|password)/i.test(t)) return 'auth'
-  if (/TLS|SSL|证书|certificate|handshake|WRONG_VERSION/i.test(t)) return 'tls'
+  if (classifyTlsError(t) !== 'none') return 'tls'
   if (/超时|无法解析|网络|离线|Bridge|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNRESET|ENETUNREACH|EHOSTUNREACH|EPIPE|socket|timeout|Connection (closed|not available)/i.test(t)) return 'network'
   if (/限流|拒绝|服务器|THROTTLED|OVERQUOTA|ECONNREFUSED|too many|rate limit|\bNO\b|\bBAD\b/i.test(t)) return 'server'
   return 'unknown'

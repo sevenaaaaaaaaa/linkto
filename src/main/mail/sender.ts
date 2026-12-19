@@ -1,5 +1,7 @@
 import nodemailer, { Transporter } from 'nodemailer'
 import type { AccountConfig, Address, ComposeDraft } from '@shared/types'
+import type { AppStore } from '../store'
+import { buildMailTlsOptions } from './tls'
 
 type AddrValue = string | { name?: string; address: string }
 
@@ -18,6 +20,7 @@ export interface MailCreds {
 /** SMTP 发送（每账户复用 transporter；OAuth 账户 token 过期后自动重建） */
 export class MailSender {
   private transporters = new Map<string, { t: Transporter; token?: string }>()
+  constructor(private readonly appStore?: Pick<AppStore, 'loadSecret'>) {}
 
   get(account: AccountConfig, creds: MailCreds): Transporter {
     const cached = this.transporters.get(account.id)
@@ -29,12 +32,15 @@ export class MailSender {
     } else {
       auth = { user: account.user, pass: creds.pass }
     }
+    const tls = this.appStore
+      ? buildMailTlsOptions(this.appStore, account.smtp.host)
+      : { rejectUnauthorized: true, servername: account.smtp.host }
     const t = nodemailer.createTransport({
       host: account.smtp.host,
       port: account.smtp.port,
       secure: account.smtp.secure,
       auth,
-      tls: { rejectUnauthorized: false },
+      tls,
       connectionTimeout: 20_000,
       greetingTimeout: 20_000
     })
@@ -43,6 +49,9 @@ export class MailSender {
   }
   drop(accountId: string) {
     this.transporters.delete(accountId)
+  }
+  dropAll() {
+    this.transporters.clear()
   }
 
   async send(account: AccountConfig, creds: MailCreds, draft: ComposeDraft): Promise<{ messageId?: string; raw?: Buffer }> {

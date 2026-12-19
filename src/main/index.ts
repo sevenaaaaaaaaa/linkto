@@ -1007,7 +1007,7 @@ async function bootstrap() {
 
   oauth = new OAuthService(appStore)
 
-  sender = new MailSender()
+  sender = new MailSender(appStore)
   localEngine = new LocalEngine(appStore)
   aiService = new AIService(() => appStore.getAI())
   aiService.attachLocalEngine(localEngine)

@@ -3,9 +3,26 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
+/** 内置 OAuth 凭据：打包版运行时读不到环境变量，必须改为构建时注入（scripts/lib/oauth-env.sh 提供值）。
+ *  只在构建环境里真的设了该变量时才 define —— 置空串会短路 src/main/oauth/index.ts 的
+ *  `BUILTIN ?? 运行时env ?? ''` 回退链，让运行时覆盖失效。 */
+function builtinCredentialDefines(): Record<string, string> {
+  const defines: Record<string, string> = {}
+  for (const key of [
+    'LINKTO_BUILTIN_MS_CLIENT_ID',
+    'LINKTO_BUILTIN_GOOGLE_CLIENT_ID',
+    'LINKTO_BUILTIN_GOOGLE_CLIENT_SECRET'
+  ]) {
+    const value = process.env[key]
+    if (value) defines[`process.env.${key}`] = JSON.stringify(value)
+  }
+  return defines
+}
+
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
+    define: builtinCredentialDefines(),
     resolve: {
       alias: {
         '@shared': resolve(__dirname, 'src/shared'),

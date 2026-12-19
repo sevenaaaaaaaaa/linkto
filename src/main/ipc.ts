@@ -7,6 +7,8 @@ import { BackupService } from './backup'
 import { systemSymbols } from './system-symbols'
 import { macShellSetTitle, macShellSetSearch, macShellFocusSearch, macShellCustomize } from './mac-shell'
 import { checkForUpdates, getUpdateStatus, installUpdate, openUpdateUrl, startUpdateDownload } from './updates'
+import { classifyTlsError } from '@shared/errors'
+import { addTrustedCa, buildMailTlsOptions, inspectDesktopTlsPeer, listTrustedCas, removeTrustedCa } from './mail/tls'
 import type { GhostService } from './ghost/service'
 import type { FlyService } from './fly/service'
 import type { VaultService } from './vault/service'
@@ -511,7 +513,7 @@ export function registerIpc(ctx: AppContext) {
         secure: draft.imap.secure,
         auth: { user: draft.user || draft.email, pass: draft.password },
         logger: false,
-        tls: { rejectUnauthorized: false },
+        tls: buildMailTlsOptions(appStore, draft.imap.host),
         connectionTimeout: 15_000,
         greetingTimeout: 15_000,
         clientInfo: { name: 'LinkTo', vendor: 'LinkTo', version: app.getVersion() }
@@ -529,8 +531,11 @@ export function registerIpc(ctx: AppContext) {
         if (/timeout|ETIMEDOUT/i.test(msg)) return { ok: false, error: '连接超时：请检查网络、服务器地址与端口' }
         if (/ENOTFOUND/i.test(msg)) return { ok: false, error: '无法解析服务器地址' }
         if (/ECONNREFUSED/i.test(msg)) return { ok: false, error: '连接被拒绝：请检查端口与加密方式' }
-        if (/WRONG_VERSION_NUMBER|WRONG_VERSION|tls|ssl|certificate|handshake/i.test(msg))
-          return { ok: false, error: 'TLS 加密握手失败：该端口可能不是 SSL/TLS——请把「加密方式」改为 STARTTLS 或无加密后重试' }
+        const tlsKind = classifyTlsError(msg)
+        if (tlsKind === 'cert')
+          return { ok: false, error: 'TLS 证书校验失败（已阻止发送凭据）：如开启了 Surge / Clash MITM 或自签邮局，请在「设置 → 通用 → 网络与 TLS 安全」导入受信任 CA' }
+        if (tlsKind === 'handshake')
+          return { ok: false, error: 'TLS 握手中断（可能是代理节点波动或端口加密方式不匹配）：请检查代理节点或把「加密方式」改为 STARTTLS 后重试' }
         return { ok: false, error: msg.slice(0, 160) }
       } finally {
         try {
@@ -613,7 +618,7 @@ export function registerIpc(ctx: AppContext) {
         secure: draft.imap.secure,
         auth: { user: draft.user || draft.email, accessToken },
         logger: false,
-        tls: { rejectUnauthorized: false },
+        tls: buildMailTlsOptions(appStore, draft.imap.host),
         connectionTimeout: 15_000,
         greetingTimeout: 15_000,
         clientInfo: { name: 'LinkTo', vendor: 'LinkTo', version: app.getVersion() }
@@ -629,6 +634,11 @@ export function registerIpc(ctx: AppContext) {
         const msg = err instanceof Error ? err.message : String(err)
         if (/auth|login|credentials|invalid/i.test(msg)) return { ok: false, error: 'OAuth 验证失败：token 无效或 scope 不足' }
         if (/timeout|ETIMEDOUT/i.test(msg)) return { ok: false, error: '连接超时：请检查网络' }
+        const tlsKind = classifyTlsError(msg)
+        if (tlsKind === 'cert')
+          return { ok: false, error: 'TLS 证书校验失败（已阻止发送凭据）：如开启了 Surge / Clash MITM，请排除邮件端口或在「设置 → 通用 → 网络与 TLS 安全」导入受信任 CA' }
+        if (tlsKind === 'handshake')
+          return { ok: false, error: 'TLS 握手中断（可能是代理节点波动）：请检查代理或网络后重试' }
         return { ok: false, error: msg.slice(0, 160) }
       } finally {
         try {
@@ -2005,7 +2015,53 @@ export function registerIpc(ctx: AppContext) {
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
-    }
+    },
+
+    // ================= 网络与 TLS 安全 =================
+
+    tlsListTrustedCas: () => listTrustedCas(appStore),
+
+    tlsAddTrustedCa: ([input]: [Parameters<typeof addTrustedCa>[1]]) => {
+      const res = addTrustedCa(appStore, input)
+      if (!res.ok) return res
+      sender.dropAll()
+      for (const acc of store.listAccounts()) {
+        if (acc.enabled) engine.startAccount(acc)
+      }
+      return res
+    },
+
+    tlsRemoveTrustedCa: ([id]: [string]) => {
+      const next = removeTrustedCa(appStore, id)
+      sender.dropAll()
+      for (const acc of store.listAccounts()) {
+        if (acc.enabled) engine.startAccount(acc)
+      }
+      return next
+    },
+
+    tlsPickCaFile: async (_args: unknown[], win?: BrowserWindow) => {
+      const res = await dialog.showOpenDialog(win ?? BrowserWindow.getFocusedWindow()!, {
+        title: '选择 CA 证书文件（PEM）',
+        properties: ['openFile'],
+        filters: [
+          { name: 'PEM 证书', extensions: ['pem', 'crt', 'cer', 'txt'] },
+          { name: '所有文件', extensions: ['*'] }
+        ]
+      })
+      if (res.canceled || !res.filePaths[0]) return { ok: false }
+      const filePath = res.filePaths[0]
+      try {
+        const pem = readFileSync(filePath, 'utf8')
+        if (pem.length > 256 * 1024) return { ok: false, error: '证书文件过大（上限 256 KB）' }
+        return { ok: true, name: basename(filePath), pem }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    tlsInspectPeer: ([input]: [{ host: string; port: number; secure: boolean; protocol?: 'imap' | 'smtp' }]) =>
+      inspectDesktopTlsPeer(appStore, input)
   }
 
   setOpenFlowConnectHandler(async (siteUrl, code) => {
