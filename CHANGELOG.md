@@ -4,6 +4,14 @@
 
 桌面版与移动版分别编号：本文件的版本号指桌面版（macOS / Windows / Linux）；移动版使用 `mobile-v` 标签，首个预发布为 `mobile-v0.7.1`，详见 [移动版更新日志](mobile/CHANGELOG.md)。
 
+## 0.9.0 — 2026-12-19 · TLS 证书校验、自定义 CA 白名单与 Windows 更新闭环
+
+- 网络与 TLS 安全（macOS / Windows / Linux）：IMAP、SMTP 与跨设备同步连接从盲信改为默认严格校验系统根证书（本机回环 Proton Mail Bridge 自动豁免）；精细区分真正的证书校验失败与代理节点抖动导致的握手中断，不再误判。
+- 自定义受信任 CA 白名单：「设置 → 通用 → 网络与 TLS 安全」支持导入或粘贴 `.pem / .crt` 根 CA（如 Surge / Clash MITM CA、自建邮局 CA），并内置邮件服务器证书在线探测，核对颁发者与 SHA-256 指纹后一键精确放行；白名单经系统钥匙串 / Windows DPAPI 加密保存，移除即重置连接。
+- Windows 在线更新：下载并校验 SHA-256 完成后，Windows 点击「重启并安装」可直接拉起 NSIS 安装程序并退出当前进程，不再拦截提示仅支持 macOS。
+- Outlook 一键授权：发布构建支持内置 Microsoft OAuth 客户端配置，打包版用户可直接授权 Outlook，无需自行注册 Azure 应用。
+- OpenFlow 连接器：接入 `connector-linkto` 深链配对、通知预览与发布审批 IPC。
+
 ## 0.8.0 — 2026-11-25 · 通知不再漏掉真人来信
 
 - 通知：AI 没配置时分类只能靠关键词规则，「提醒 / 确认 / 通知」这类词会把真人来信误判成系统通知类而静默不提醒。现在只要发件人看着是真人（非群发、非退订列表、非 no-reply），这类邮件照常弹通知。

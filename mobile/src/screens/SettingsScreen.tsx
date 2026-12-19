@@ -339,7 +339,7 @@ export function SettingsScreen() {
           <View style={s.row}>
             <View style={{ flex: 1 }}>
               <Text style={s.email}>林可兔 LinkTo · 移动版</Text>
-              <Text style={s.server}>v0.4.0 · React Native 0.87 · iOS / iPadOS</Text>
+              <Text style={s.server}>v0.9.0 · React Native 0.87 · iOS / Android</Text>
             </View>
           </View>
           <View style={s.row}>
@@ -349,7 +349,7 @@ export function SettingsScreen() {
             </View>
           </View>
         </View>
-        <Text style={s.footnote}>LinkTo Mobile · 0.8.0 · 邮件、今日与随手记</Text>
+        <Text style={s.footnote}>LinkTo Mobile · 0.9.0 · 邮件、今日与随手记</Text>
       </ScrollView>
     </View>
   )

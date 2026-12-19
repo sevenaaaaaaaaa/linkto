@@ -2,6 +2,14 @@
 
 移动版与桌面版独立编号；移动版标签使用 `mobile-v` 前缀。
 
+## 0.9.0 — 2026-12-19 · TLS 三档安全策略与主密码自定义 CA 白名单
+
+- 默认安全熔断：TLS 证书校验失败时不再直接销毁本地数据，默认改为安全熔断——立即切断连接、绝不发送凭据，保留钥匙串与本机缓存并弹出熔断横幅（覆盖 IMAP 与 SMTP）。
+- 三档应对策略：「设置 → 安全」新增「安全熔断（推荐） / 自动锁定 / 极端即焚」三档选择，切换至「极端即焚」时弹出二次确认说明代理 MITM 与公共 Wi-Fi 误焚风险；「自动锁定」触发时回到主密码页并展示柔和原因横幅，本地数据完好。
+- 精细区分 TLS 错误：拆分真正的证书校验失败与代理节点波动/网络重置导致的握手中断（`SSL handshake failed` / `TLS handshake timeout` 等），即使开启极端模式也不会因代理抽风误焚。
+- 主密码保护的自定义 CA 白名单：iOS（`Network.framework` + `SecTrust`）与 Android（`SSLSocket` + `TrustManagerFactory` + `HostnameVerifier`）新增原生 TLS 证书链探针与完整加密校验；支持在熔断横幅核对真实颁发者与 SHA-256 指纹后输入主密码一键放行，或在「设置 → 安全」粘贴/选择 `.pem / .crt` 根 CA，全程零 `rejectUnauthorized: false`，仅放行你授权的 Surge / Clash CA，陌生中间人依然拦截。
+- 移动版 0.9.0 / build 11，保留 iOS 27 `UIScene` 启动配置；验证覆盖 22 组 111 项单元测试、iOS 原生编译与 Android Kotlin / Preview 构建。
+
 ## 0.8.0 — 2026-11-12 · 桌面视觉统一与备份恢复
 
 - 沿用桌面现行黑白 / 荧光 Logo，替换 iOS、Android 应用图标、启动页及应用内品牌；Android 增加自适应图标。导航与常用操作使用桌面同源的 SVG 图形，统一笔画。
