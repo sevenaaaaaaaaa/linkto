@@ -14,6 +14,7 @@ import { VaultScreen } from './VaultScreen'
 import { SettingsScreen } from './SettingsScreen'
 import { ReminderSettings } from '../ui/ReminderSettings'
 import { Notice } from '../ui/Notice'
+import { SecurityAlertBanner } from '../ui/SecurityAlertBanner'
 import { Icon, type IconName } from '../ui/Icon'
 import { Brand, BrandMark } from '../ui/Brand'
 import { RestoreEntry } from '../backup/RestoreEntry'
@@ -93,7 +94,7 @@ export function MainShell() {
     { text: '随手记 / 待办', onPress: () => useWorkbench.getState().openCapture() },
     { text: '取消', style: 'cancel' }
   ])
-  const content = <><View style={{ flex: 1 }}>{activeTab === 'more' && tab !== 'more' && <Pressable accessibilityRole="button" onPress={() => setTab('more')} style={s.backMore}><Text style={s.backMoreText}>‹ 更多</Text></Pressable>}<Content tab={tab} /><Notice /></View><CaptureSheet /></>
+  const content = <><View style={{ flex: 1 }}>{activeTab === 'more' && tab !== 'more' && <Pressable accessibilityRole="button" onPress={() => setTab('more')} style={s.backMore}><Text style={s.backMoreText}>‹ 更多</Text></Pressable>}<SecurityAlertBanner /><Content tab={tab} /><Notice /></View><CaptureSheet /></>
 
   const select = (next: MailTab) => {
     if (next === tab) return

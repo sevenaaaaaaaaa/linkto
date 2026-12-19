@@ -24,10 +24,26 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
+import java.io.BufferedReader
+import java.io.ByteArrayInputStream
+import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManager
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import android.util.Base64
 
 /**
@@ -204,6 +220,206 @@ class LinkToCoreModule(private val ctx: ReactApplicationContext) : ReactContextB
     } catch (e: Exception) {
       promise.reject("PBKDF2_ERR", e.message, e)
     }
+  }
+
+  @ReactMethod
+  fun inspectTlsPeer(
+    host: String,
+    port: Int,
+    trustedCaPems: ReadableArray?,
+    startTls: String?,
+    timeoutMs: Int,
+    promise: Promise
+  ) {
+    if (host.isBlank() || port <= 0 || port > 65535) {
+      promise.reject("TLS_PROBE_ARGS", "无效的主机或端口")
+      return
+    }
+    val pems = mutableListOf<String>()
+    if (trustedCaPems != null) {
+      for (i in 0 until trustedCaPems.size()) {
+        trustedCaPems.getString(i)?.takeIf { it.isNotBlank() }?.let { pems.add(it) }
+      }
+    }
+    val timeout = timeoutMs.coerceIn(2_000, 15_000)
+
+    Thread {
+      var rawSocket: Socket? = null
+      var sslSocket: SSLSocket? = null
+      try {
+        var capturedChain: Array<X509Certificate>? = null
+        var capturedAuthType = "RSA"
+        val captureTm = object : X509TrustManager {
+          override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+          override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
+          override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+            capturedChain = chain
+            capturedAuthType = authType.ifBlank { "RSA" }
+          }
+        }
+        val probeCtx = SSLContext.getInstance("TLS")
+        probeCtx.init(null, arrayOf<TrustManager>(captureTm), SecureRandom())
+
+        rawSocket = Socket()
+        rawSocket.connect(InetSocketAddress(host, port), timeout)
+        rawSocket.soTimeout = timeout
+
+        if (startTls == "smtp") {
+          val reader = BufferedReader(InputStreamReader(rawSocket.getInputStream(), Charsets.ISO_8859_1))
+          val writer = rawSocket.getOutputStream()
+          fun readSmtpResponse(): Int {
+            var code = 0
+            while (true) {
+              val line = reader.readLine() ?: error("SMTP 探针提前断开")
+              if (line.length >= 4 && line[3] == ' ') {
+                code = line.substring(0, 3).toIntOrNull() ?: 0
+                break
+              }
+            }
+            return code
+          }
+          if (readSmtpResponse() != 220) error("SMTP 服务器拒绝连接")
+          writer.write("EHLO linkto.mobile\r\n".toByteArray(Charsets.ISO_8859_1))
+          writer.flush()
+          if (readSmtpResponse() != 250) error("SMTP EHLO 失败")
+          writer.write("STARTTLS\r\n".toByteArray(Charsets.ISO_8859_1))
+          writer.flush()
+          if (readSmtpResponse() != 220) error("SMTP STARTTLS 被拒绝")
+        }
+
+        val wrapped = probeCtx.socketFactory.createSocket(rawSocket, host, port, true) as SSLSocket
+        sslSocket = wrapped
+        wrapped.soTimeout = timeout
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+          val params = wrapped.sslParameters
+          params.serverNames = listOf(SNIHostName(host))
+          wrapped.sslParameters = params
+        }
+        wrapped.startHandshake()
+        val session = wrapped.session
+        val chain = capturedChain ?: (session.peerCertificates.filterIsInstance<X509Certificate>().toTypedArray())
+
+        val md = MessageDigest.getInstance("SHA-256")
+        fun certSha256(c: X509Certificate): String =
+          md.digest(c.encoded).joinToString("") { "%02x".format(it) }
+        fun certPem(c: X509Certificate): String {
+          val b64 = Base64.encodeToString(c.encoded, Base64.NO_WRAP).chunked(64).joinToString("\n")
+          return "-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----"
+        }
+        fun extractName(dn: String): String {
+          val parts = dn.split(Regex(",(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)"))
+          val map = parts.mapNotNull {
+            val kv = it.split("=", limit = 2)
+            if (kv.size == 2) kv[0].trim().uppercase() to kv[1].trim() else null
+          }.toMap()
+          return map["CN"] ?: map["O"] ?: dn
+        }
+
+        val chainArray = Arguments.createArray()
+        var leafPem: String? = null
+        var leafSha256: String? = null
+        chain.forEachIndexed { idx, cert ->
+          val sha = certSha256(cert)
+          val pem = certPem(cert)
+          if (idx == 0) {
+            leafPem = pem
+            leafSha256 = sha
+          }
+          chainArray.pushMap(Arguments.createMap().apply {
+            putString("subject", extractName(cert.subjectX500Principal.name))
+            putString("issuer", extractName(cert.issuerX500Principal.name))
+            putString("sha256", sha)
+            putString("pem", pem)
+            putDouble("validFrom", cert.notBefore.time.toDouble())
+            putDouble("validTo", cert.notAfter.time.toDouble())
+            putBoolean("isCa", cert.basicConstraints >= 0)
+          })
+        }
+
+        val hostnameOk = HttpsURLConnection.getDefaultHostnameVerifier().verify(host, session)
+
+        var systemTrusted = false
+        if (chain.isNotEmpty() && hostnameOk) {
+          try {
+            val sysTmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            sysTmf.init(null as KeyStore?)
+            val sysTm = sysTmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
+            if (sysTm != null) {
+              sysTm.checkServerTrusted(chain, capturedAuthType)
+              systemTrusted = true
+            }
+          } catch (_: Exception) {
+            systemTrusted = false
+          }
+        }
+
+        var trustedByCustomCa = false
+        var matchedCaSha256: String? = null
+        var matchedCaPem: String? = null
+
+        if (!systemTrusted && chain.isNotEmpty() && pems.isNotEmpty()) {
+          val cf = CertificateFactory.getInstance("X.509")
+          for (caPemStr in pems) {
+            try {
+              val caCert = cf.generateCertificate(ByteArrayInputStream(caPemStr.toByteArray(Charsets.UTF_8))) as? X509Certificate ?: continue
+              val caSha = certSha256(caCert)
+              if (hostnameOk) {
+                try {
+                  val ks = KeyStore.getInstance(KeyStore.getDefaultType())
+                  ks.load(null, null)
+                  ks.setCertificateEntry("ca", caCert)
+                  val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+                  tmf.init(ks)
+                  val tm = tmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
+                  if (tm != null) {
+                    tm.checkServerTrusted(chain, capturedAuthType)
+                    trustedByCustomCa = true
+                    matchedCaSha256 = caSha
+                    matchedCaPem = caPemStr
+                    break
+                  }
+                } catch (_: Exception) {
+                  // 未作为 CA 链签发匹配，尝试精确叶证书指纹匹配
+                }
+              }
+              if (!trustedByCustomCa && leafSha256 != null && leafSha256 == caSha) {
+                try {
+                  chain[0].checkValidity()
+                  trustedByCustomCa = true
+                  matchedCaSha256 = caSha
+                  matchedCaPem = leafPem
+                  break
+                } catch (_: Exception) {
+                  // 已过期或未生效，不予放行
+                }
+              }
+            } catch (_: Exception) {
+              // 忽略损坏条目
+            }
+          }
+        }
+
+        val result = Arguments.createMap().apply {
+          putBoolean("systemTrusted", systemTrusted)
+          putBoolean("trustedByCustomCa", trustedByCustomCa)
+          putArray("chain", chainArray)
+          if (matchedCaSha256 != null) putString("matchedCaSha256", matchedCaSha256)
+          if (matchedCaPem != null) putString("matchedCaPem", matchedCaPem)
+          if (leafPem != null) putString("leafPem", leafPem)
+        }
+        promise.resolve(result)
+      } catch (e: Exception) {
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("systemTrusted", false)
+          putBoolean("trustedByCustomCa", false)
+          putArray("chain", Arguments.createArray())
+          putString("error", e.message ?: "TLS 证书探测失败")
+        })
+      } finally {
+        try { sslSocket?.close() } catch (_: Exception) {}
+        try { rawSocket?.close() } catch (_: Exception) {}
+      }
+    }.start()
   }
 
   @ReactMethod

@@ -10,7 +10,7 @@ import { useMail } from '../store/mail'
  * 阶梯焚毁：错 5 次锁 15 分钟（翻倍递增），累计 15 次 → 焚毁全部本地数据
  */
 export function GuardScreen({ mode }: { mode: 'setup' | 'locked' }) {
-  const { setupMaster, unlockMaster, guardFailsLeft, guardLockUntil, burnReason, init, initError } = useMail()
+  const { setupMaster, unlockMaster, guardFailsLeft, guardLockUntil, burnReason, lockNotice, mitmPolicy, init, initError } = useMail()
   const [pass, setPass] = useState('')
   const [pass2, setPass2] = useState('')
   const [err, setErr] = useState('')
@@ -59,6 +59,10 @@ export function GuardScreen({ mode }: { mode: 'setup' | 'locked' }) {
             <Text style={s.restartText}>重新开始（重新设置主密码）</Text>
           </TouchableOpacity>
         </View>
+      ) : lockNotice ? (
+        <View style={s.lockBanner} accessibilityRole="alert">
+          <Text style={s.lockText}>{lockNotice}</Text>
+        </View>
       ) : null}
       <View style={{ paddingTop: 36, paddingBottom: 12 }}><Brand large subtitle="邮件、安排与想法，留在自己的掌握里。" /></View>
       <Text style={s.title}>{mode === 'setup' ? '设置主密码' : '林可兔已锁定'}</Text>
@@ -97,7 +101,11 @@ export function GuardScreen({ mode }: { mode: 'setup' | 'locked' }) {
         <Text style={s.btnText}>{busy ? '验证中…' : mode === 'setup' ? '设置并进入' : '解锁'}</Text>
       </TouchableOpacity>
       <Text style={s.note}>
-        凭据存于系统钥匙串（Keychain / Keystore）。TLS 证书校验失败（中间人）将立即焚毁全部本地数据。
+        {mitmPolicy === 'burn'
+          ? '凭据存于系统钥匙串（Keychain / Keystore）。当前已开启「极端即焚」：TLS 证书校验失败将立即焚毁全部本地数据。'
+          : mitmPolicy === 'lock'
+            ? '凭据存于系统钥匙串（Keychain / Keystore）。TLS 证书校验失败时将立即锁定应用并阻断连接，本地数据保留。'
+            : '凭据存于系统钥匙串（Keychain / Keystore）。TLS 证书校验失败时默认安全熔断并阻止发送凭据，可在设置中调整策略。'}
       </Text>
     </ScrollView></SafeAreaView>
   )
@@ -107,6 +115,8 @@ const s = themedStyles(() => StyleSheet.create({
   root: { flex: 1, backgroundColor: T.paper, paddingHorizontal: 24 },
   burnBanner: { backgroundColor: T.danger, borderRadius: 10, padding: 12, marginTop: 12 },
   burnText: { color: '#fff', fontSize: 13, fontWeight: '600', lineHeight: 19 },
+  lockBanner: { backgroundColor: T.warnSoft, borderWidth: StyleSheet.hairlineWidth, borderColor: T.warn, borderRadius: 10, padding: 12, marginTop: 12 },
+  lockText: { color: T.ink, fontSize: 12, fontWeight: '500', lineHeight: 18 },
   restartBtn: { marginTop: 8, alignSelf: 'flex-start', backgroundColor: 'rgba(255,255,255,0.25)', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 },
   restartText: { color: '#fff', fontSize: 12 },
   title: { fontSize: 28, fontWeight: '700', color: T.ink, marginTop: 28 },

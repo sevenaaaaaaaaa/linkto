@@ -1,9 +1,9 @@
 import { create } from 'zustand'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as Keychain from 'react-native-keychain'
-import { ImapLite, type MailBoxInfo, type MailEnvelope } from '../imap/ImapLite'
+import { ImapLite, type ImapAccount, type MailBoxInfo, type MailEnvelope } from '../imap/ImapLite'
 import { parseMime, type ParsedAttachment } from '../imap/MimeLite'
-import { SmtpLite } from '../smtp/SmtpLite'
+import { SmtpLite, type SmtpConfig } from '../smtp/SmtpLite'
 import { addressOf } from '../smtp/message'
 import {
   guardState,
@@ -11,9 +11,24 @@ import {
   unlock as unlockGuard,
   burnAll,
   isMitmError,
+  classifyTlsError,
+  formatTlsErrorMessage,
+  getMitmPolicy,
+  setMitmPolicy as persistMitmPolicy,
+  DEFAULT_MITM_POLICY,
+  type MitmPolicy,
   BURN_AT_FAILS
 } from '../security/guard'
 import { burnExtraSecrets } from '../security/burn-extra'
+import {
+  addTrustedCa,
+  listTrustedCas,
+  pickDisplayCert,
+  removeTrustedCa as deleteTrustedCa,
+  resolveTrustedCaForHost,
+  type AddTrustedCaInput,
+  type TrustedCaEntry
+} from '../security/trusted-ca'
 import { forgetCachedAccount, messageKey, readMailCache, saveMailBody, saveMailList } from '../mail-cache'
 import type { MailSource } from '../workbench/model'
 import { isSyncFolder } from '../workbench/sync-codec'
@@ -110,6 +125,22 @@ async function persistAccounts(list: MobileAccount[]) {
   await AsyncStorage.setItem(ACCOUNTS_KEY, JSON.stringify(list))
 }
 
+export interface SecurityAlert {
+  kind: 'cert'
+  host: string
+  port: number
+  protocol: 'IMAP' | 'SMTP'
+  detail: string
+  at: number
+  peerCert?: {
+    subject: string
+    issuer: string
+    sha256: string
+    pem: string
+    isCa: boolean
+  }
+}
+
 interface MailState {
   tab: MailTab
   screen: MailScreen
@@ -117,6 +148,10 @@ interface MailState {
   guardLockUntil: number
   guardFailsLeft: number
   burnReason: string
+  lockNotice: string
+  mitmPolicy: MitmPolicy
+  trustedCas: TrustedCaEntry[]
+  securityAlert: SecurityAlert | null
   initError: string
   accounts: MobileAccount[]
   active: MobileAccount | null
@@ -166,6 +201,11 @@ interface MailState {
   closeCompose(): void
   sendCompose(): Promise<void>
   lockNow(): Promise<void>
+  setMitmPolicy(policy: MitmPolicy): Promise<void>
+  refreshTrustedCas(): Promise<void>
+  trustCaWithPassword(password: string, input: AddTrustedCaInput): Promise<string | null>
+  removeTrustedCa(id: string): Promise<void>
+  dismissSecurityAlert(): void
 }
 
 const clients = new Map<string, ImapLite>()
@@ -178,6 +218,61 @@ async function disconnectAll() {
   clients.clear()
 }
 
+class CertHandledError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'CertHandledError'
+  }
+}
+
+async function connectImapWithTrustedCa(client: ImapLite, acc: ImapAccount): Promise<void> {
+  try {
+    await client.connect(acc)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (!acc.secure || !isMitmError(msg)) throw err
+    const { pinPem, inspect } = await resolveTrustedCaForHost(acc.host, acc.port, 'none')
+    if (pinPem) {
+      await client.connect({ ...acc, ca: pinPem })
+      return
+    }
+    const cert = pickDisplayCert(inspect)
+    await handleMitmIncident({
+      host: acc.host,
+      port: acc.port,
+      protocol: 'IMAP',
+      detail: msg,
+      ...(cert ? { peerCert: { subject: cert.subject, issuer: cert.issuer, sha256: cert.sha256, pem: cert.pem, isCa: cert.isCa } } : {})
+    })
+    throw new CertHandledError(msg)
+  }
+}
+
+async function connectSmtpWithTrustedCa(smtp: SmtpLite, cfg: SmtpConfig): Promise<void> {
+  try {
+    await smtp.connect(cfg)
+  } catch (err) {
+    await smtp.close()
+    const msg = err instanceof Error ? err.message : String(err)
+    if (!isMitmError(msg)) throw err
+    const startTls = cfg.secure === false ? 'smtp' : 'none'
+    const { pinPem, inspect } = await resolveTrustedCaForHost(cfg.host, cfg.port, startTls)
+    if (pinPem) {
+      await smtp.connect({ ...cfg, ca: pinPem })
+      return
+    }
+    const cert = pickDisplayCert(inspect)
+    await handleMitmIncident({
+      host: cfg.host,
+      port: cfg.port,
+      protocol: 'SMTP',
+      detail: msg,
+      ...(cert ? { peerCert: { subject: cert.subject, issuer: cert.issuer, sha256: cert.sha256, pem: cert.pem, isCa: cert.isCa } } : {})
+    })
+    throw new CertHandledError(msg)
+  }
+}
+
 async function ensureClient(account: MobileAccount): Promise<ImapLite> {
   if (account.credentialState === 'required') throw new Error(`${account.email} 需要补充密码或重新授权，请打开邮箱设置`)
   const existing = clients.get(account.id)
@@ -185,7 +280,7 @@ async function ensureClient(account: MobileAccount): Promise<ImapLite> {
   const creds = await Keychain.getGenericPassword({ service: 'linkto.imap.' + account.id })
   if (!creds) throw new Error('未找到钥匙串凭据，请重新添加账户')
   const client = new ImapLite()
-  await client.connect({
+  await connectImapWithTrustedCa(client, {
     host: account.host,
     port: account.port,
     secure: account.secure,
@@ -200,13 +295,36 @@ async function ensureClient(account: MobileAccount): Promise<ImapLite> {
 export function withClient<T>(account: MobileAccount, fn: (c: ImapLite) => Promise<T>, retry = true): Promise<T> {
   const execute = async () => {
     if (useMail.getState().guard !== 'ready') throw new Error('应用已锁定')
-    const client = await ensureClient(account)
+    let client: ImapLite
+    try {
+      client = await ensureClient(account)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (!(err instanceof CertHandledError) && isMitmError(msg)) {
+        await handleMitmIncident({ host: account.host, port: account.port, protocol: 'IMAP', detail: msg })
+      }
+      throw err
+    }
     try { return await fn(client) }
     catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
+      if (isMitmError(msg)) {
+        client.disconnect()
+        clients.delete(account.id)
+        if (!(err instanceof CertHandledError)) {
+          await handleMitmIncident({ host: account.host, port: account.port, protocol: 'IMAP', detail: msg })
+        }
+        throw err
+      }
+      if (classifyTlsError(msg) === 'handshake') {
+        client.disconnect()
+        clients.delete(account.id)
+        throw err
+      }
       if (retry && /未连接|网络错误|响应超时|连接超时/.test(msg) && useMail.getState().guard === 'ready') {
-        if (account.authType === 'oauth-ms') { client.disconnect(); clients.delete(account.id); return fn(await ensureClient(account)) }
-        await client.reconnect(); return fn(client)
+        client.disconnect()
+        clients.delete(account.id)
+        return fn(await ensureClient(account))
       }
       throw err
     }
@@ -216,8 +334,61 @@ export function withClient<T>(account: MobileAccount, fn: (c: ImapLite) => Promi
   return next
 }
 
-function isMitmMessage(msg: string): boolean {
-  return isMitmError(msg)
+async function handleMitmIncident(incident: Omit<SecurityAlert, 'kind' | 'at'>): Promise<MitmPolicy> {
+  const policy = await getMitmPolicy()
+  const state = useMail.getState()
+  if (policy === 'burn') {
+    if (state.guard === 'burned') return 'burn'
+    fetchSequence++
+    readingSequence++
+    await burnAll('mitm')
+    await burnExtraSecrets()
+    await disconnectAll()
+    useMail.setState({
+      guard: 'burned',
+      burnReason: 'TLS 证书校验失败，检测到中间人，本地数据已焚毁',
+      lockNotice: '',
+      securityAlert: null,
+      mitmPolicy: DEFAULT_MITM_POLICY,
+      trustedCas: [],
+      accounts: [],
+      messages: [],
+      reading: null,
+      body: null,
+      compose: null,
+      sending: false,
+      screen: 'accounts'
+    })
+    return 'burn'
+  }
+  if (policy === 'lock') {
+    if (state.guard !== 'ready') return 'lock'
+    fetchSequence++
+    readingSequence++
+    await disconnectAll()
+    useMail.setState({
+      guard: 'locked',
+      lockNotice: `与 ${incident.host}:${incident.port}（${incident.protocol}）的 TLS 证书校验失败，已自动锁定应用并阻断连接，未发送凭据，本地数据完好。若开启了 Surge / Clash MITM，请排除邮件域名或端口后重新解锁。`,
+      securityAlert: null,
+      mitmPolicy: 'lock',
+      tab: 'mail',
+      screen: 'accounts',
+      messages: [],
+      reading: null,
+      body: null,
+      compose: null,
+      sending: false,
+      status: 'idle',
+      statusText: ''
+    })
+    return 'lock'
+  }
+  useMail.setState({
+    mitmPolicy: 'block',
+    securityAlert: { kind: 'cert', ...incident, at: Date.now() },
+    statusText: `安全熔断：${incident.host} 证书校验失败，已阻止发送凭据`
+  })
+  return 'block'
 }
 
 function withAccount(msg: MailEnvelope, account: MobileAccount, mailbox: string): MobileMessage {
@@ -235,6 +406,10 @@ export const useMail = create<MailState>((set, get) => ({
   guardLockUntil: 0,
   guardFailsLeft: 0,
   burnReason: '',
+  lockNotice: '',
+  mitmPolicy: DEFAULT_MITM_POLICY,
+  trustedCas: [],
+  securityAlert: null,
   initError: '',
   accounts: [],
   active: null,
@@ -252,19 +427,20 @@ export const useMail = create<MailState>((set, get) => ({
   composeError: '',
 
   init: async () => {
-    set({ guard: 'unknown', initError: '' })
+    set({ guard: 'unknown', initError: '', securityAlert: null, lockNotice: '' })
     try {
       const gs = await guardState()
+      const [mitmPolicy, trustedCas] = await Promise.all([getMitmPolicy(), listTrustedCas()])
       await recoverPendingRestore(gs.initialized)
       if (!gs.initialized) {
-        set({ guard: 'setup' })
+        set({ guard: 'setup', mitmPolicy, trustedCas, burnReason: '' })
         return
       }
       if (gs.lockedUntil > Date.now()) {
-        set({ guard: 'locked', guardLockUntil: gs.lockedUntil, guardFailsLeft: BURN_AT_FAILS - gs.fails })
+        set({ guard: 'locked', guardLockUntil: gs.lockedUntil, guardFailsLeft: BURN_AT_FAILS - gs.fails, mitmPolicy, trustedCas })
         return
       }
-      set({ guard: 'locked', guardFailsLeft: BURN_AT_FAILS - gs.fails, guardLockUntil: 0, accounts: await loadAccounts() })
+      set({ guard: 'locked', guardFailsLeft: BURN_AT_FAILS - gs.fails, guardLockUntil: 0, mitmPolicy, trustedCas, accounts: await loadAccounts() })
     } catch (e) {
       console.error('GUARD_INIT_ERR', e instanceof Error ? e.message : e)
       set({ guard: 'locked', guardFailsLeft: BURN_AT_FAILS, initError: e instanceof Error ? e.message : String(e) })
@@ -285,13 +461,32 @@ export const useMail = create<MailState>((set, get) => ({
   unlockMaster: async password => {
     const r = await unlockGuard(password)
     if (r.result === 'ok') {
-      const accounts = await loadAccounts()
-      set({ guard: 'ready', guardLockUntil: 0, guardFailsLeft: 0, accounts, screen: accounts.length ? 'inbox' : 'accounts' })
+      const [accounts, mitmPolicy, trustedCas] = await Promise.all([loadAccounts(), getMitmPolicy(), listTrustedCas()])
+      set({
+        guard: 'ready',
+        guardLockUntil: 0,
+        guardFailsLeft: 0,
+        burnReason: '',
+        lockNotice: '',
+        securityAlert: null,
+        mitmPolicy,
+        trustedCas,
+        accounts,
+        screen: accounts.length ? 'inbox' : 'accounts'
+      })
       if (accounts.length) void get().openUnified()
     } else if (r.result === 'burned') {
       await burnExtraSecrets()
       await disconnectAll()
-      set({ guard: 'burned', burnReason: '主密码连续错误达上限，本地数据已焚毁', accounts: [] })
+      set({
+        guard: 'burned',
+        burnReason: '主密码连续错误达上限，本地数据已焚毁',
+        lockNotice: '',
+        securityAlert: null,
+        mitmPolicy: DEFAULT_MITM_POLICY,
+        trustedCas: [],
+        accounts: []
+      })
     } else if (r.result === 'locked') {
       set({ guard: 'locked', guardLockUntil: r.lockUntil ?? 0, guardFailsLeft: r.remaining ?? 0 })
     } else {
@@ -319,25 +514,25 @@ export const useMail = create<MailState>((set, get) => ({
     if (!acc.smtpHost) Object.assign(acc, guessSmtp(acc.host, email))
     const client = new ImapLite()
     try {
-      await client.connect({ host: acc.host, port: acc.port, secure: acc.secure, user: acc.username || email, pass: draft.authType === 'oauth-ms' ? '' : draft.pass, accessToken: draft.accessToken })
+      await connectImapWithTrustedCa(client, { host: acc.host, port: acc.port, secure: acc.secure, user: acc.username || email, pass: draft.authType === 'oauth-ms' ? '' : draft.pass, accessToken: draft.accessToken })
       await client.selectMailbox('INBOX')
       await client.logout()
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
-      if (isMitmMessage(msg)) {
-        await burnAll('mitm')
-        await burnExtraSecrets()
-        await disconnectAll()
-        set({ guard: 'burned', burnReason: 'TLS 证书校验失败，检测到中间人，本地数据已焚毁', accounts: [], screen: 'accounts' })
+      if (!(e instanceof CertHandledError) && isMitmError(msg)) {
+        await handleMitmIncident({ host: acc.host, port: acc.port, protocol: 'IMAP', detail: msg })
       }
-      return msg
+      return formatTlsErrorMessage(msg)
     }
     await Keychain.setGenericPassword(email, draft.pass, { service: 'linkto.imap.' + acc.id })
     try { await clients.get(acc.id)?.logout() } catch { /* new credentials replace old connection */ }
     clients.delete(acc.id)
     const list = [...(await loadAccounts()).filter(a => a.email !== email), acc]
     await persistAccounts(list)
-    set({ accounts: list })
+    set(s => ({
+      accounts: list,
+      ...(s.securityAlert?.protocol === 'IMAP' && s.securityAlert.host === acc.host ? { securityAlert: null } : {})
+    }))
     return null
   },
 
@@ -440,14 +635,14 @@ export const useMail = create<MailState>((set, get) => ({
     } catch (e) {
       if (sequence !== readingSequence || get().guard !== 'ready') return
       const msg = e instanceof Error ? e.message : String(e)
-      if (isMitmMessage(msg)) {
-        await burnAll('mitm')
-        await burnExtraSecrets()
-        await disconnectAll()
-        set({ guard: 'burned', burnReason: 'TLS 证书校验失败，检测到中间人，本地数据已焚毁', accounts: [], screen: 'accounts' })
-        return
-      }
-      set({ body: cached?.bodies[messageKey(m)] ?? { html: null, text: '正文加载失败：' + msg, attachments: [] }, bodyLoading: false, statusText: cached?.bodies[messageKey(m)] ? '离线 · 正在显示已缓存的正文' : msg })
+      const formatted = formatTlsErrorMessage(msg)
+      const tlsKind = classifyTlsError(msg)
+      const statusText = tlsKind === 'cert'
+        ? `安全熔断：${account.host} 证书校验失败，已阻止发送凭据`
+        : cached?.bodies[messageKey(m)]
+          ? (tlsKind === 'handshake' ? 'TLS 握手中断（请检查代理或网络）· 显示已缓存的正文' : '离线 · 正在显示已缓存的正文')
+          : formatted
+      set({ body: cached?.bodies[messageKey(m)] ?? { html: null, text: '正文加载失败：' + formatted, attachments: [] }, bodyLoading: false, statusText })
     }
   },
 
@@ -609,8 +804,33 @@ export const useMail = create<MailState>((set, get) => ({
   lockNow: async () => {
     fetchSequence++; readingSequence++
     await disconnectAll()
-    set({ guard: 'locked', tab: 'mail', screen: 'accounts', messages: [], reading: null, body: null, compose: null, status: 'idle', statusText: '' })
+    set({ guard: 'locked', lockNotice: '', securityAlert: null, tab: 'mail', screen: 'accounts', messages: [], reading: null, body: null, compose: null, status: 'idle', statusText: '' })
   },
+
+  setMitmPolicy: async policy => {
+    await persistMitmPolicy(policy)
+    set({ mitmPolicy: policy })
+  },
+
+  refreshTrustedCas: async () => {
+    set({ trustedCas: await listTrustedCas() })
+  },
+
+  trustCaWithPassword: async (password, input) => {
+    const res = await addTrustedCa(password, input)
+    if (!res.ok) return res.error
+    set({ trustedCas: res.entries })
+    return null
+  },
+
+  removeTrustedCa: async id => {
+    const next = await deleteTrustedCa(id)
+    // 移除受信任 CA 后立刻断开现有连接，防止旧连接继续复用已撤销的信任锚
+    await disconnectAll()
+    set({ trustedCas: next })
+  },
+
+  dismissSecurityAlert: () => set({ securityAlert: null }),
 
   sendCompose: async () => {
     const { compose, accounts } = get()
@@ -625,7 +845,7 @@ export const useMail = create<MailState>((set, get) => ({
     if (!creds) { set({ sending: false, composeError: '未找到钥匙串凭据' }); return }
     const smtp = new SmtpLite()
     try {
-      await smtp.connect({ host: account.smtpHost, port: account.smtpPort, user: account.username || account.email, pass: account.authType === 'oauth-ms' ? '' : creds.password, secure: account.smtpSecure, accessToken: account.authType === 'oauth-ms' ? await validMicrosoftToken(account.id) : undefined })
+      await connectSmtpWithTrustedCa(smtp, { host: account.smtpHost, port: account.smtpPort, user: account.username || account.email, pass: account.authType === 'oauth-ms' ? '' : creds.password, secure: account.smtpSecure, accessToken: account.authType === 'oauth-ms' ? await validMicrosoftToken(account.id) : undefined })
       await smtp.send({
         from: account.email,
         to,
@@ -636,10 +856,23 @@ export const useMail = create<MailState>((set, get) => ({
         references: compose.references
       })
       await smtp.close()
-      set({ sending: false, compose: null, screen: 'inbox', statusText: '已发送' })
+      set(s => ({
+        sending: false,
+        compose: null,
+        screen: 'inbox',
+        statusText: '已发送',
+        ...(s.securityAlert?.protocol === 'SMTP' && s.securityAlert.host === account.smtpHost ? { securityAlert: null } : {})
+      }))
     } catch (e) {
       await smtp.close()
-      set({ sending: false, composeError: e instanceof Error ? e.message : String(e) })
+      const msg = e instanceof Error ? e.message : String(e)
+      if (!(e instanceof CertHandledError) && isMitmError(msg)) {
+        const policy = await handleMitmIncident({ host: account.smtpHost, port: account.smtpPort, protocol: 'SMTP', detail: msg })
+        if (policy !== 'block') return
+      } else if (e instanceof CertHandledError && get().guard !== 'ready') {
+        return
+      }
+      set({ sending: false, composeError: formatTlsErrorMessage(msg) })
     }
   }
 }))
@@ -682,26 +915,35 @@ async function fetchScope(set: Set, get: Get, scope: MailScope, searching: boole
   if (sequence !== fetchSequence || get().guard !== 'ready') return
   const merged: MobileMessage[] = []
   let failed = 0
-  let mitm = false
+  let certBlocked = false
+  let handshakeFailed = false
+  const succeededHosts = new Set<string>()
   for (const [index, r] of results.entries()) {
-    if (r.status === 'fulfilled') merged.push(...r.value)
-    else {
+    if (r.status === 'fulfilled') {
+      merged.push(...r.value)
+      succeededHosts.add(accounts[index].host)
+    } else {
       failed++
       const msg = r.reason instanceof Error ? r.reason.message : String(r.reason)
-      if (isMitmMessage(msg)) mitm = true
+      const tlsKind = classifyTlsError(msg)
+      if (tlsKind === 'cert') certBlocked = true
+      else if (tlsKind === 'handshake') handshakeFailed = true
       merged.push(...cachedScope.filter(m => m.accountId === accounts[index].id && (!searching || `${m.subject} ${m.from}`.toLowerCase().includes(query.toLowerCase()))))
     }
   }
-  if (mitm) {
-    await burnAll('mitm')
-    await burnExtraSecrets()
-    await disconnectAll()
-    set({ guard: 'burned', burnReason: 'TLS 证书校验失败，检测到中间人，本地数据已焚毁', accounts: [], messages: [], screen: 'accounts' })
-    return
-  }
+  const currentAlert = get().securityAlert
+  const clearAlert = !certBlocked && currentAlert?.protocol === 'IMAP' && succeededHosts.has(currentAlert.host)
+  const statusText = certBlocked
+    ? '安全熔断：证书校验失败，已阻止发送凭据 · 显示本机缓存'
+    : failed
+      ? (handshakeFailed && failed === results.length
+          ? 'TLS 握手中断（请检查代理节点或网络）· 显示本机缓存'
+          : String(results.length - failed) + '/' + results.length + ' 个账户已同步 · 其余显示本机缓存')
+      : '刚刚更新'
   set({
     messages: sortMessages(merged),
     status: failed === results.length ? 'error' : 'ready',
-    statusText: failed ? String(results.length - failed) + '/' + results.length + ' 个账户已同步 · 其余显示本机缓存' : '刚刚更新'
+    statusText,
+    ...(clearAlert ? { securityAlert: null } : {})
   })
 }

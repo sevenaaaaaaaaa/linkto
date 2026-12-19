@@ -18,6 +18,8 @@ export interface ImapAccount {
   user: string
   pass: string
   accessToken?: string
+  /** 经主密码授权且由原生探针校验通过的固定证书/CA PEM（仅在系统 CA 校验失败且命中白名单时传入） */
+  ca?: string
 }
 
 export interface MailBoxInfo {
@@ -160,10 +162,10 @@ export class ImapLite {
     this.lastAcc = acc
     // 关键：react-native-tcp-socket v6 的 createConnection 会静默忽略 tls 选项（原生 connect 仅从
     // startTLS 注册的 pendingTLS 取 TLS 配置），必须用 connectTLS 才真正走 TLS 握手。
-    // 不传 rejectUnauthorized=false → 使用系统 CA 校验证书；自签证书即握手失败（中间人信号，
-    // 错误消息带 cert/ssl/handshake 特征供守卫判定，见 security/guard.isMitmError）。
+    // 不传 rejectUnauthorized=false → 使用系统 CA 校验证书；自签/不可信证书即握手失败
+    // （由 security/guard.classifyTlsError 区分证书异常与传输层握手中断，按策略熔断/锁定/焚毁）。
     const sock = await new Promise<TcpSocket.Socket>((resolve, reject) => {
-      const opts = { host: acc.host, port: acc.port }
+      const opts = acc.ca ? { host: acc.host, port: acc.port, ca: acc.ca } : { host: acc.host, port: acc.port }
       const s: TcpSocket.Socket = acc.secure
         ? TcpSocket.connectTLS(opts, () => resolve(s))
         : TcpSocket.createConnection(opts, () => resolve(s))

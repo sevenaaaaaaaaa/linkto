@@ -13,6 +13,26 @@ import { sha256Hex as jsSha256Hex } from '../security/sha256'
  * 降级策略：测试环境（jest）或模块缺失时退回 JS 实现，保证守卫逻辑可用。
  */
 
+export interface TlsCertInfo {
+  subject: string
+  issuer: string
+  sha256: string
+  pem: string
+  validFrom: number
+  validTo: number
+  isCa: boolean
+}
+
+export interface TlsInspectResult {
+  systemTrusted: boolean
+  trustedByCustomCa: boolean
+  matchedCaSha256?: string
+  matchedCaPem?: string
+  leafPem?: string
+  chain: TlsCertInfo[]
+  error?: string
+}
+
 interface LinkToCoreNative {
   pickBackup?(): Promise<{ name: string; text: string } | null>
   openAttachment?(filename: string, data: string, type: string, share: boolean): Promise<boolean>
@@ -27,6 +47,13 @@ interface LinkToCoreNative {
   openReminderSettings?(): Promise<boolean>
   cancelAllReminders?(): Promise<boolean>
   takeReminder?(): Promise<string | null>
+  inspectTlsPeer?(
+    host: string,
+    port: number,
+    trustedCaPems: string[],
+    startTls: 'none' | 'smtp',
+    timeoutMs: number
+  ): Promise<TlsInspectResult>
 }
 
 const native = NativeModules.LinkToCore as LinkToCoreNative | undefined
@@ -77,6 +104,18 @@ export const linkToCore = {
     }
     if (Platform.OS === 'android') Vibration.vibrate(kind === 'heavy' ? 30 : kind === 'warn' ? 50 : 8)
     else Vibration.vibrate(kind === 'heavy' ? 30 : 8)
+  },
+
+  /** 原生 TLS 证书链探针与自定义 CA 校验（仅读取证书与校验证书链，绝不发送业务数据） */
+  inspectTlsPeer: async (
+    host: string,
+    port: number,
+    trustedCaPems: string[] = [],
+    startTls: 'none' | 'smtp' = 'none',
+    timeoutMs = 8000
+  ): Promise<TlsInspectResult | null> => {
+    if (!native?.inspectTlsPeer) return null
+    return native.inspectTlsPeer(host, port, trustedCaPems, startTls, timeoutMs)
   },
 
   /** 是否有原生模块（守卫据此选择 KDF 版本） */

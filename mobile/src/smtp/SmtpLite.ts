@@ -8,6 +8,8 @@ export interface SmtpConfig {
   pass: string
   secure?: boolean
   accessToken?: string
+  /** 经主密码授权且由原生探针校验通过的固定证书/CA PEM */
+  ca?: string
 }
 
 /**
@@ -71,7 +73,9 @@ export class SmtpLite {
     this.waiters = []
     this.lines = []
     const socket = await new Promise<TcpSocket.Socket>((resolve, reject) => {
-      const options = { host: cfg.host, port: cfg.port, tlsCheckValidity: true }
+      const options = cfg.ca
+        ? { host: cfg.host, port: cfg.port, tlsCheckValidity: true, ca: cfg.ca }
+        : { host: cfg.host, port: cfg.port, tlsCheckValidity: true }
       const s = cfg.secure === false ? TcpSocket.createConnection(options, () => resolve(s)) : TcpSocket.connectTLS(options, () => resolve(s))
       s.setTimeout(timeoutMs, () => {
         s.destroy()
@@ -104,7 +108,7 @@ export class SmtpLite {
       const start = await this.cmd('STARTTLS')
       if (start.code !== 220) throw new Error('SMTP 加密升级被拒绝')
       socket.removeListener('data', dataListener)
-      const upgraded = new TcpSocket.TLSSocket(socket)
+      const upgraded = new TcpSocket.TLSSocket(socket, cfg.ca ? { ca: cfg.ca } : undefined)
       this.sock = upgraded
       upgraded.on('data', dataListener)
       upgraded.on('error', () => { for (const w of this.waiters.splice(0)) w('') })

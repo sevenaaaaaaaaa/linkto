@@ -20,8 +20,7 @@ const K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
 ])
 
-export function sha256Hex(msg: string): string {
-  const bytes = new TextEncoder().encode(msg)
+export function sha256Bytes(bytes: Uint8Array): string {
   const bitLen = bytes.length * 8
   const padded = new Uint8Array(((bytes.length + 8) >> 6 << 6) + 64)
   padded.set(bytes)
@@ -56,4 +55,8 @@ export function sha256Hex(msg: string): string {
     h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0
   }
   return [h0, h1, h2, h3, h4, h5, h6, h7].map(x => x.toString(16).padStart(8, '0')).join('')
+}
+
+export function sha256Hex(msg: string): string {
+  return sha256Bytes(new TextEncoder().encode(msg))
 }

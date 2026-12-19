@@ -42,7 +42,19 @@ jest.mock('@react-native-async-storage/async-storage', () => {
 
 import * as Keychain from 'react-native-keychain'
 import AsyncStorage from '@react-native-async-storage/async-storage'
-import { setupMaster, unlock, burnAll, guardState, isMitmError, BURN_AT_FAILS } from '../src/security/guard'
+import {
+  setupMaster,
+  unlock,
+  burnAll,
+  guardState,
+  isMitmError,
+  classifyTlsError,
+  formatTlsErrorMessage,
+  getMitmPolicy,
+  setMitmPolicy,
+  DEFAULT_MITM_POLICY,
+  BURN_AT_FAILS
+} from '../src/security/guard'
 
 const asJest = AsyncStorage as unknown as { getItem: (k: string) => Promise<string | null>; setItem: (k: string, v: string) => Promise<void> }
 
@@ -124,16 +136,88 @@ describe('守卫阶梯焚毁', () => {
   })
 })
 
-describe('中间人判定', () => {
-  it('证书类错误命中', () => {
-    expect(isMitmError('连接失败：certificate verify failed')).toBe(true)
-    expect(isMitmError('连接失败：SSL handshake failed')).toBe(true)
-    expect(isMitmError('连接失败：self signed certificate')).toBe(true)
+describe('TLS 错误精细区分与中间人判定', () => {
+  it('真正的证书校验失败判定为 cert / MITM', () => {
+    const cases = [
+      '连接失败：certificate verify failed',
+      '连接失败：self signed certificate',
+      '连接失败：self-signed certificate in certificate chain',
+      '连接失败：unable to get local issuer certificate',
+      '连接失败：java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.',
+      '连接失败：javax.net.ssl.SSLPeerUnverifiedException: Hostname imap.gmail.com not verified',
+      '连接失败：ERR_TLS_CERT_ALTNAME_INVALID',
+      '连接失败：tlsv1 alert unknown ca',
+      '连接失败：OSStatus -9813',
+      '连接失败：SSL handshake failed: certificate verify failed',
+      'SMTP 连接失败：unable to verify the first certificate'
+    ]
+    for (const msg of cases) {
+      expect(classifyTlsError(msg)).toBe('cert')
+      expect(isMitmError(msg)).toBe(true)
+    }
   })
-  it('网络/超时类错误不误判', () => {
-    expect(isMitmError('连接超时')).toBe(false)
-    expect(isMitmError('连接失败：ECONNREFUSED')).toBe(false)
-    expect(isMitmError('登录失败：AUTHENTICATIONFAILED')).toBe(false)
-    expect(isMitmError('响应超时')).toBe(false)
+
+  it('代理节点抖动/网络重置导致的握手中断归类为 handshake，不误判为中间人', () => {
+    const cases = [
+      '连接失败：SSL handshake failed',
+      '连接失败：TLS handshake timeout',
+      '连接失败：SSL_ERROR_SYSCALL: Connection reset by peer',
+      '连接失败：WRONG_VERSION_NUMBER',
+      '连接失败：SSLException: Read error',
+      '连接失败：OSStatus -9806'
+    ]
+    for (const msg of cases) {
+      expect(classifyTlsError(msg)).toBe('handshake')
+      expect(isMitmError(msg)).toBe(false)
+    }
+  })
+
+  it('普通网络/认证/协议错误归类为 none，不误判', () => {
+    const cases = [
+      '连接超时',
+      '连接失败：ECONNREFUSED',
+      '登录失败：AUTHENTICATIONFAILED',
+      '响应超时',
+      'SMTP 加密连接验证失败',
+      'certain unknown error'
+    ]
+    for (const msg of cases) {
+      expect(classifyTlsError(msg)).toBe('none')
+      expect(isMitmError(msg)).toBe(false)
+    }
+  })
+
+  it('formatTlsErrorMessage 为握手中断和证书异常补充中文说明', () => {
+    expect(formatTlsErrorMessage('连接失败：SSL handshake failed')).toContain('TLS 握手中断')
+    expect(formatTlsErrorMessage('连接失败：self signed certificate')).toContain('TLS 证书校验失败')
+    expect(formatTlsErrorMessage('连接超时')).toBe('连接超时')
+  })
+})
+
+describe('三档中间人应对策略持久化', () => {
+  it('默认策略为 block（安全熔断）', async () => {
+    expect(DEFAULT_MITM_POLICY).toBe('block')
+    expect(await getMitmPolicy()).toBe('block')
+  })
+
+  it('支持在 block / lock / burn 之间切换并持久化', async () => {
+    await setMitmPolicy('lock')
+    expect(await getMitmPolicy()).toBe('lock')
+    await setMitmPolicy('burn')
+    expect(await getMitmPolicy()).toBe('burn')
+    await setMitmPolicy('block')
+    expect(await getMitmPolicy()).toBe('block')
+  })
+
+  it('钥匙串含非法值时安全回退默认 block', async () => {
+    await Keychain.setGenericPassword('guard', 'invalid-value', { service: 'linkto.guard.mitm_policy' })
+    expect(await getMitmPolicy()).toBe('block')
+  })
+
+  it('burnAll 后策略重置回默认 block', async () => {
+    await setupMaster('hunter2')
+    await setMitmPolicy('burn')
+    await burnAll('mitm')
+    expect(await getMitmPolicy()).toBe('block')
   })
 })
