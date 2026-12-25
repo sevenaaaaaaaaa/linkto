@@ -1,10 +1,20 @@
 import type { ConnectorManifest } from '@shared/types'
 import {
+  dispatchOpenFlowAgent,
+  fetchOpenFlowAgents,
+  fetchOpenFlowBriefing,
+  fetchOpenFlowEmailPipeLog,
   fetchOpenFlowInbox,
   fetchOpenFlowPreview,
+  fetchOpenFlowProjects,
+  ingestOpenFlowEmailPipe,
   parseOpenFlowDeepLink,
+  pushOpenFlowKnowledge,
+  queryOpenFlowKnowledge,
   redeemOpenFlowPairing,
+  sendOpenFlowEmailPipe,
   submitOpenFlowAction,
+  syncOpenFlowProjectTask,
   type OpenFlowDecision
 } from './openflow-client'
 
@@ -182,8 +192,8 @@ const PAYFLOW = familyConnector({
 const OPENFLOW_APPROVAL: BuiltinConnector = {
   manifest: {
     id: 'openflow-approval',
-    name: 'OpenFlow 通知与发布确认',
-    description: '接入 OpenFlow Platform v3 connector-linkto：60 秒配对码绑定后，在 LinkTo 收取运营通知、查看 HMAC 签名预览并一键批准发布或退回草稿。',
+    name: 'OpenFlow 超环协同（通知 · 审批 · 简报 · 邮件管道）',
+    description: '接入 OpenFlow Platform v3 connector-linkto：60 秒配对后收取拍板审批、今日简报、项目/知识库/Agent 编排，并支持 [OF-PIPE] 邮件管道流转。',
     icon: '🔔',
     color: 'oklch(52% .17 258)',
     auth: 'apiKey',
@@ -193,13 +203,20 @@ const OPENFLOW_APPROVAL: BuiltinConnector = {
     ],
     actions: [
       { id: 'inbox', name: '拉取待审批队列' },
+      { id: 'briefing', name: '拉取今日简报' },
       { id: 'preview', name: '读取签名预览', params: [{ key: 'previewUrl', label: '预览链接', type: 'text' }] },
-      { id: 'approve_publish', name: '批准发布', params: [{ key: 'id', label: '通知 ID', type: 'text' }] },
-      { id: 'reject_draft', name: '退回草稿', params: [{ key: 'id', label: '通知 ID', type: 'text' }] },
-      { id: 'ack', name: '确认已读', params: [{ key: 'id', label: '通知 ID', type: 'text' }] }
+      { id: 'approve_publish', name: '批准发布', params: [{ key: 'id', label: '通知 ID', type: 'text' }, { key: 'note', label: '审批备注（可选）', type: 'text' }] },
+      { id: 'reject_draft', name: '退回草稿', params: [{ key: 'id', label: '通知 ID', type: 'text' }, { key: 'note', label: '退回说明（可选）', type: 'text' }] },
+      { id: 'approve_decision', name: '批准 AI 决策 / 画布门控', params: [{ key: 'id', label: '通知 ID', type: 'text' }, { key: 'note', label: '审批备注（可选）', type: 'text' }] },
+      { id: 'reject_decision', name: '驳回 AI 决策 / 画布门控', params: [{ key: 'id', label: '通知 ID', type: 'text' }, { key: 'note', label: '驳回说明（可选）', type: 'text' }] },
+      { id: 'ack', name: '确认已读', params: [{ key: 'id', label: '通知 ID', type: 'text' }] },
+      { id: 'sync_project_task', name: '同步邮件为 OpenFlow 项目任务', params: [{ key: 'title', label: '任务标题', type: 'text' }, { key: 'project_id', label: '项目 ID（可选）', type: 'text' }] },
+      { id: 'knowledge_push', name: '写入 OpenFlow 知识库', params: [{ key: 'title', label: '知识标题', type: 'text' }, { key: 'tags', label: '标签（逗号分隔）', type: 'text' }] },
+      { id: 'agent_dispatch', name: '一句话目标触发 OpenFlow Agent 编排', params: [{ key: 'goal', label: '业务目标', type: 'textarea' }] },
+      { id: 'email_pipe_inbound', name: '经邮件管道投递至 OpenFlow 分流/审批', params: [{ key: 'project_id', label: '项目 ID（可选）', type: 'text' }] }
     ]
   },
-  exec: async (actionId, params, config) => {
+  exec: async (actionId, params, config, payload) => {
     if (actionId === 'pair') {
       const parsed = params.deepLink ? parseOpenFlowDeepLink(params.deepLink) : null
       const siteUrl = parsed?.siteUrl || params.siteUrl || config.siteUrl || ''
@@ -215,9 +232,55 @@ const OPENFLOW_APPROVAL: BuiltinConnector = {
       const status = (params.status as 'pending' | 'approved' | 'rejected' | 'acked' | 'all') || 'pending'
       return fetchOpenFlowInbox(cfg, status)
     }
-    if (actionId === 'approve_publish' || actionId === 'reject_draft' || actionId === 'ack') {
+    if (actionId === 'briefing') return fetchOpenFlowBriefing(cfg)
+    if (actionId === 'projects') return fetchOpenFlowProjects(cfg)
+    if (actionId === 'agents') return fetchOpenFlowAgents(cfg)
+    if (actionId === 'knowledge_query') return queryOpenFlowKnowledge(cfg, params.q || '', Number(params.limit || 40))
+    if (actionId === 'email_pipe_log') return fetchOpenFlowEmailPipeLog(cfg, (params.direction as '' | 'outbound' | 'inbound') || '')
+    if (
+      actionId === 'approve_publish' ||
+      actionId === 'reject_draft' ||
+      actionId === 'approve_decision' ||
+      actionId === 'reject_decision' ||
+      actionId === 'ack'
+    ) {
       if (!params.id) throw new Error('缺少通知 ID')
-      return submitOpenFlowAction(cfg, params.id, actionId as OpenFlowDecision)
+      return submitOpenFlowAction(cfg, params.id, actionId as OpenFlowDecision, params.note)
+    }
+    const mailObj = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+    if (actionId === 'sync_project_task') {
+      return syncOpenFlowProjectTask(cfg, {
+        title: params.title || String(mailObj.subject || ''),
+        note: params.note || String(mailObj.text || mailObj.snippet || ''),
+        project_id: params.project_id || undefined
+      })
+    }
+    if (actionId === 'knowledge_push') {
+      const tags = (params.tags || '').split(/[,，\s]+/).map(s => s.trim()).filter(Boolean)
+      return pushOpenFlowKnowledge(cfg, {
+        title: params.title || String(mailObj.subject || ''),
+        content: params.content || String(mailObj.text || mailObj.snippet || ''),
+        tags
+      })
+    }
+    if (actionId === 'agent_dispatch') {
+      return dispatchOpenFlowAgent(cfg, { goal: params.goal || String(mailObj.subject || '') })
+    }
+    if (actionId === 'email_pipe_send') {
+      return sendOpenFlowEmailPipe(cfg, {
+        to: params.to || undefined,
+        subject: params.subject || String(mailObj.subject || ''),
+        body: params.body || String(mailObj.text || mailObj.snippet || ''),
+        project_id: params.project_id || undefined
+      })
+    }
+    if (actionId === 'email_pipe_inbound') {
+      return ingestOpenFlowEmailPipe(cfg, {
+        from: params.from || String(mailObj.from || ''),
+        subject: params.subject || String(mailObj.subject || ''),
+        body: params.body || String(mailObj.text || mailObj.snippet || ''),
+        project_id: params.project_id || undefined
+      })
     }
     throw new Error(`未知动作：${actionId}`)
   }

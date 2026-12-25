@@ -2,6 +2,7 @@ import { IconCheckSquare, IconClock, IconCloud, IconRefresh } from '../../compon
 import { useEffect, useState } from 'react'
 import { api, useMailEvent } from '../../lib/api'
 import { SectionTitle, Select, Toggle } from './GeneralTab'
+import { OpenFlowPanel } from './OpenFlowPanel'
 import type {
   CloudDriveConfig,
   CloudDriveKind,
@@ -54,6 +55,7 @@ export function IntegrationsTab() {
 
   return (
     <div className="max-w-[680px] relative">
+      <OpenFlowPanel />
       <div className="rounded-2xl bg-white border border-ink/[0.06] shadow-[var(--shadow-sm)] divide-y divide-ink/[0.04]">
         {manifests.map(m => {
           const inst = instanceOf(m.id)

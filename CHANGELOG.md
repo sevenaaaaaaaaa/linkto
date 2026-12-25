@@ -4,6 +4,13 @@
 
 桌面版与移动版分别编号：本文件的版本号指桌面版（macOS / Windows / Linux）；移动版使用 `mobile-v` 标签，首个预发布为 `mobile-v0.7.1`，详见 [移动版更新日志](mobile/CHANGELOG.md)。
 
+### 0.9.1 — 2026-12-25 · 接入 OpenFlow 超环协同（拍板台、简报、项目、知识库、Agent 与邮件管道）
+
+- OpenFlow 超环连接器（`connector-linkto`）：补齐与 OpenFlow 服务端最新超环协议的完整对接，在「设置 → 集成」顶部新增 OpenFlow 超环协同面板，支持 `linkto://connect` 深链或 60 秒配对码一键绑定。
+- 拍板审批与统一拍板台：`inbox` 透传 `decision_desk` 统一拍板台汇总；`action` 扩展至 5 类决策（文章批准发布 / 退回草稿、AI 决策与画布门控批准执行 / 驳回提案、确认已读），支持审批备注与执行单回传。
+- 深度协同：支持拉取 OpenFlow 今日简报（主线、活跃战役与 7 天归因战果）、读取与反向同步 Teams+ 项目任务、检索与写入 OpenFlow 知识库 / 已验证 Playbook、查看 AI 岗位 / 画布 / MCP 工具并一句话触发目标编排。
+- 邮件管道（Email Pipe）：接入出站发信（自动签发 `[OF-PIPE]` 追踪码）、入站投递（`APPROVE / REJECT` 驱动审批或按主题标签分流）与流转审计日志；配套新增 25 项端到端连接器自测（`npm run test:openflow`）。
+
 ## 0.9.0 — 2026-12-19 · TLS 证书校验、自定义 CA 白名单与 Windows 更新闭环
 
 - 网络与 TLS 安全（macOS / Windows / Linux）：IMAP、SMTP 与跨设备同步连接从盲信改为默认严格校验系统根证书（本机回环 Proton Mail Bridge 自动豁免）；精细区分真正的证书校验失败与代理节点抖动导致的握手中断，不再误判。

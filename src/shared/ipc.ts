@@ -898,13 +898,23 @@ export interface LinkToApi {
   backupxAutoGet(): Promise<import('./devsync').BackupxAutoSettings>
   backupxAutoSet(input: Partial<import('./devsync').BackupxAutoSettings> & { passphrase?: string; pickDir?: boolean }): Promise<{ ok: boolean; error?: string; settings: import('./devsync').BackupxAutoSettings }>
   backupxAutoRun(): Promise<{ ok: boolean; error?: string; path?: string; removed?: number }>
-  // OpenFlow Platform v3 连接器（connector-linkto：通知 / 预览 / 发布确认）
-  openflowStatus(): Promise<{ linked: boolean; siteUrl?: string; tokenId?: string; scopes?: string[]; actor?: Record<string, unknown>; device?: string; pairedAt?: string }>
-  openflowPair(input: { deepLink?: string; siteUrl?: string; code?: string; device?: string }): Promise<{ ok: boolean; error?: string; status?: { linked: boolean; siteUrl?: string; tokenId?: string; scopes?: string[]; device?: string; pairedAt?: string } }>
+  // OpenFlow Platform v3 连接器（connector-linkto 超环：通知 / 拍板审批 / 简报 / 项目 / 知识库 / Agent / 邮件管道）
+  openflowStatus(): Promise<import('./openflow').OpenFlowLinkStatus>
+  openflowPair(input: { deepLink?: string; siteUrl?: string; code?: string; device?: string }): Promise<{ ok: boolean; error?: string; status?: import('./openflow').OpenFlowLinkStatus }>
   openflowDisconnect(): Promise<{ ok: boolean }>
-  openflowInbox(status?: 'pending' | 'approved' | 'rejected' | 'acked' | 'all'): Promise<{ ok: boolean; error?: string; items?: unknown[]; total?: number }>
-  openflowPreview(previewUrl: string): Promise<{ ok: boolean; error?: string; detail?: unknown }>
-  openflowAction(id: string, decision: 'approve_publish' | 'reject_draft' | 'ack'): Promise<{ ok: boolean; error?: string; result?: { id: string; status: string; published_article: boolean } }>
+  openflowInbox(status?: import('./openflow').OpenFlowInboxStatus): Promise<{ ok: boolean; error?: string; items?: import('./openflow').OpenFlowNoticeItem[]; total?: number; decision_desk?: import('./openflow').OpenFlowDecisionDesk }>
+  openflowPreview(previewUrl: string): Promise<{ ok: boolean; error?: string; detail?: import('./openflow').OpenFlowPreviewDetail }>
+  openflowAction(id: string, decision: import('./openflow').OpenFlowDecision, note?: string): Promise<{ ok: boolean; error?: string; result?: import('./openflow').OpenFlowActionResult }>
+  openflowBriefing(): Promise<{ ok: boolean; error?: string; briefing?: import('./openflow').OpenFlowBriefing }>
+  openflowProjects(): Promise<{ ok: boolean; error?: string; overview?: import('./openflow').OpenFlowProjectsOverview }>
+  openflowSyncProjectTask(input: import('./openflow').OpenFlowProjectTaskInput): Promise<{ ok: boolean; error?: string; result?: Record<string, unknown> }>
+  openflowKnowledgeQuery(q?: string, limit?: number): Promise<{ ok: boolean; error?: string; result?: import('./openflow').OpenFlowKnowledgeResult }>
+  openflowKnowledgePush(input: import('./openflow').OpenFlowKnowledgePushInput): Promise<{ ok: boolean; error?: string; result?: { ok: boolean; kb_id: string; source_id: string; device?: string } }>
+  openflowAgents(): Promise<{ ok: boolean; error?: string; catalog?: import('./openflow').OpenFlowAgentsCatalog }>
+  openflowAgentDispatch(input: import('./openflow').OpenFlowAgentDispatchInput): Promise<{ ok: boolean; error?: string; result?: Record<string, unknown> }>
+  openflowEmailPipeSend(input: import('./openflow').OpenFlowEmailPipeSendInput): Promise<{ ok: boolean; error?: string; result?: Record<string, unknown> }>
+  openflowEmailPipeInbound(input: import('./openflow').OpenFlowEmailPipeInboundInput): Promise<{ ok: boolean; error?: string; result?: Record<string, unknown> }>
+  openflowEmailPipeLog(direction?: '' | 'outbound' | 'inbound'): Promise<{ ok: boolean; error?: string; items?: import('./openflow').OpenFlowEmailPipeMessage[] }>
   // 网络与 TLS 安全（自定义受信任 CA 白名单与服务器证书探测）
   tlsListTrustedCas(): Promise<import('./tls').DesktopTrustedCa[]>
   tlsAddTrustedCa(input: { pem: string; label?: string; subject?: string; issuer?: string; isCa?: boolean; hosts?: string[] }): Promise<{ ok: boolean; entry?: import('./tls').DesktopTrustedCa; entries?: import('./tls').DesktopTrustedCa[]; error?: string }>

@@ -44,13 +44,29 @@ import type { AIService } from './ai/service'
 import { BUILTIN_CONNECTORS } from './connectors/builtin'
 import { installUserConnector, listUserConnectorFiles, loadUserConnectors, removeUserConnector, USER_CONNECTOR_TEMPLATE } from './connectors/user-loader'
 import {
+  dispatchOpenFlowAgent,
+  fetchOpenFlowAgents,
+  fetchOpenFlowBriefing,
+  fetchOpenFlowEmailPipeLog,
   fetchOpenFlowInbox,
   fetchOpenFlowPreview,
+  fetchOpenFlowProjects,
+  ingestOpenFlowEmailPipe,
   OpenFlowLinkStore,
   parseOpenFlowDeepLink,
+  pushOpenFlowKnowledge,
+  queryOpenFlowKnowledge,
   redeemOpenFlowPairing,
+  sendOpenFlowEmailPipe,
   submitOpenFlowAction,
-  type OpenFlowDecision
+  syncOpenFlowProjectTask,
+  type OpenFlowAgentDispatchInput,
+  type OpenFlowDecision,
+  type OpenFlowEmailPipeInboundInput,
+  type OpenFlowEmailPipeSendInput,
+  type OpenFlowInboxStatus,
+  type OpenFlowKnowledgePushInput,
+  type OpenFlowProjectTaskInput
 } from './connectors/openflow-client'
 import { setOpenFlowConnectHandler } from './share'
 import { driveTest, listDrives, removeDrive, saveDrive, syncEmlMirror, uploadAttachment, uploadEml } from './cloud-drive'
@@ -1986,12 +2002,12 @@ export function registerIpc(ctx: AppContext) {
       return { ok: true }
     },
 
-    openflowInbox: async ([status]: ['pending' | 'approved' | 'rejected' | 'acked' | 'all' | undefined]) => {
+    openflowInbox: async ([status]: [OpenFlowInboxStatus | undefined]) => {
       const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
       if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
       try {
         const res = await fetchOpenFlowInbox(cfg, status || 'pending')
-        return { ok: true, items: res.items, total: res.total }
+        return { ok: true, items: res.items, total: res.total, ...(res.decision_desk ? { decision_desk: res.decision_desk } : {}) }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }
@@ -2006,12 +2022,113 @@ export function registerIpc(ctx: AppContext) {
       }
     },
 
-    openflowAction: async ([id, decision]: [string, OpenFlowDecision]) => {
+    openflowAction: async ([id, decision, note]: [string, OpenFlowDecision, string | undefined]) => {
       const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
       if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
       try {
-        const result = await submitOpenFlowAction(cfg, id, decision)
+        const result = await submitOpenFlowAction(cfg, id, decision, note)
         return { ok: true, result }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    openflowBriefing: async () => {
+      const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
+      if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
+      try {
+        return { ok: true, briefing: await fetchOpenFlowBriefing(cfg) }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    openflowProjects: async () => {
+      const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
+      if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
+      try {
+        return { ok: true, overview: await fetchOpenFlowProjects(cfg) }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    openflowSyncProjectTask: async ([input]: [OpenFlowProjectTaskInput]) => {
+      const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
+      if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
+      try {
+        return { ok: true, result: await syncOpenFlowProjectTask(cfg, input) }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    openflowKnowledgeQuery: async ([q, limit]: [string | undefined, number | undefined]) => {
+      const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
+      if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
+      try {
+        return { ok: true, result: await queryOpenFlowKnowledge(cfg, q || '', limit ?? 40) }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    openflowKnowledgePush: async ([input]: [OpenFlowKnowledgePushInput]) => {
+      const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
+      if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
+      try {
+        return { ok: true, result: await pushOpenFlowKnowledge(cfg, input) }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    openflowAgents: async () => {
+      const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
+      if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
+      try {
+        return { ok: true, catalog: await fetchOpenFlowAgents(cfg) }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    openflowAgentDispatch: async ([input]: [OpenFlowAgentDispatchInput]) => {
+      const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
+      if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
+      try {
+        return { ok: true, result: await dispatchOpenFlowAgent(cfg, input) }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    openflowEmailPipeSend: async ([input]: [OpenFlowEmailPipeSendInput]) => {
+      const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
+      if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
+      try {
+        return { ok: true, result: await sendOpenFlowEmailPipe(cfg, input) }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    openflowEmailPipeInbound: async ([input]: [OpenFlowEmailPipeInboundInput]) => {
+      const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
+      if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
+      try {
+        return { ok: true, result: await ingestOpenFlowEmailPipe(cfg, input) }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    },
+
+    openflowEmailPipeLog: async ([direction]: [('' | 'outbound' | 'inbound') | undefined]) => {
+      const cfg = new OpenFlowLinkStore(ctx.appStore.dataDir).load()
+      if (!cfg) return { ok: false, error: '尚未关联 OpenFlow 站点' }
+      try {
+        const res = await fetchOpenFlowEmailPipeLog(cfg, direction || '')
+        return { ok: true, items: res.items }
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) }
       }

@@ -81,8 +81,12 @@ const METHOD_NAMES = [
   'backupxExport', 'backupxPick', 'backupxInspect', 'backupxRestore', 'backupxAutoGet', 'backupxAutoSet', 'backupxAutoRun',
   // 搜索索引 / 拼音
   'searchIndexStatus', 'pinyinKeys',
-  // OpenFlow Platform v3 连接器（connector-linkto）
+  // OpenFlow Platform v3 连接器（connector-linkto 超环）
   'openflowStatus', 'openflowPair', 'openflowDisconnect', 'openflowInbox', 'openflowPreview', 'openflowAction',
+  'openflowBriefing', 'openflowProjects', 'openflowSyncProjectTask',
+  'openflowKnowledgeQuery', 'openflowKnowledgePush',
+  'openflowAgents', 'openflowAgentDispatch',
+  'openflowEmailPipeSend', 'openflowEmailPipeInbound', 'openflowEmailPipeLog',
   // 网络与 TLS 安全
   'tlsListTrustedCas', 'tlsAddTrustedCa', 'tlsRemoveTrustedCa', 'tlsPickCaFile', 'tlsInspectPeer'
 ] as const
