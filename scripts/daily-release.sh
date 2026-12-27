@@ -81,6 +81,13 @@ fi
 
 log "==== ${APP_NAME} nightly start (dry-run=${DRY_RUN} no-install=${NO_INSTALL} force=${FORCE}) in ${REPO_ROOT}"
 
+# Release policy: daily nightly pre-releases are paused until v1.0.0 (override with LINKTO_ALLOW_PRE_1_NIGHTLY=1).
+pkg_ver="$(node -p "require('./package.json').version" 2>/dev/null || echo "0.0.0")"
+pkg_major="${pkg_ver%%.*}"
+if [ "${LINKTO_ALLOW_PRE_1_NIGHTLY:-0}" != "1" ] && [[ "$pkg_major" =~ ^[0-9]+$ ]] && [ "$pkg_major" -lt 1 ]; then
+  skip "daily nightly paused before v1.0.0 (current ${pkg_ver})"
+fi
+
 for tool in git node npm; do
   command -v "$tool" >/dev/null || die "missing tool: $tool"
 done

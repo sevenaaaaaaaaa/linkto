@@ -27,11 +27,17 @@ node scripts/cdp-shot-only.mjs /tmp/shot.png   # CDP 截图（需先 npx electro
 5. 深色模式与 9 套主题预设靠 `[data-theme]` + token 覆盖层驱动，新样式必须同时适配两层
 6. 验证闭环：typecheck → build → 启动应用 → CDP 截图人工核验（当前机器启动慢，等 9~12s；`~/Library/Application Support/linkto/` 是运行时数据，勿删勿改）
 
-## 发版（Nightly + 正式版本）
+## 发版（全平台正式发布 · 1.0 前暂停 Nightly）
 
-版本号唯一来源：根目录 `package.json` 的 `version`（`package-lock.json` 随 `npm version` 同步）。`mobile/` 独立编号（`mobile/package.json`、Android `versionName`、iOS `MARKETING_VERSION` 三处一致，见 `mobile/README.md`），不随桌面版发包。
+版本号唯一来源：根目录 `package.json` 的 `version`（`package-lock.json` 随 `npm version` 同步）。`mobile/` 独立编号（`mobile/package.json`、Android `versionName`、iOS `MARKETING_VERSION` 三处一致，见 `mobile/README.md`）。
 
-**每日构建（Nightly）**：每天开发结束跑一次（或由全局 launchd 调度 `~/.local/bin/daily-release-all.sh`）。
+**全平台发布默认口径（重要约定）**：以后只要用户说「发布」，默认一次性执行完整全平台闭环：
+1. **桌面端全平台**：通过 `scripts/release.sh <版本>` 构建并发布 macOS arm64 DMG + Windows x64 Setup `.exe` + Linux x64 AppImage + `SHA256SUMS.txt` 到 GitHub Releases（Latest）；
+2. **本地 Mac App 更新**：同步替换 `/Applications/LinkTo.app` 并校验版本号；
+3. **移动端全平台**：构建 Android Preview APK（`mobile/android`: `./gradlew assemblePreview`）与 iOS Unsigned IPA（`scripts/build-mobile-ipa.sh --unsigned`），发布 `mobile-v<版本>` 到 GitHub Releases（若 `mobile/` 自上个 `mobile-v*` 以来有变更则 bump 版本并重打；无变更时确保当前最新版本在轨）；
+4. **iCloud 云盘同步**：将最新 **iOS `.ipa` 与 Android `.apk`**（连同各自 `.sha256`）同步复制到 iCloud Drive 根目录（`~/Library/Mobile Documents/com~apple~CloudDocs/`）。
+
+**每日构建（Nightly）**：**在 `v1.0.0` 大版本到来之前已取消/暂停每日 Nightly 预发布**（`~/.local/bin/daily-release-all.sh` 已注释 LinkTo，且 `scripts/daily-release.sh` 内置 `major < 1` 跳过门禁；到达 `1.0.0` 后自动恢复，或设 `LINKTO_ALLOW_PRE_1_NIGHTLY=1` 临时覆盖）。
 
 ```bash
 scripts/daily-release.sh               # 构建并刷新 GitHub 上唯一的 nightly 预发布
